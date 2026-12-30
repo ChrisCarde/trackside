@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:mac-gitlab-runner-frontend}",
+            "name": "Debug RunnerApp",
+            "target": "RunnerApp",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug RunnerApp"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:mac-gitlab-runner-frontend}",
+            "name": "Release RunnerApp",
+            "target": "RunnerApp",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release RunnerApp"
+        }
+    ]
+}

@@ -1,0 +1,48 @@
+import Foundation
+
+public struct FinishedJob: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let url: URL
+    public var name: String
+    public var ref: String?
+    public var projectPath: String
+    /// GitLab's status, or nil if it couldn't be looked up.
+    public var status: String?
+    public var duration: TimeInterval
+    public var finishedAt: Date
+
+    public init(id: Int, url: URL, name: String, ref: String?, projectPath: String,
+                status: String?, duration: TimeInterval, finishedAt: Date) {
+        self.id = id
+        self.url = url
+        self.name = name
+        self.ref = ref
+        self.projectPath = projectPath
+        self.status = status
+        self.duration = duration
+        self.finishedAt = finishedAt
+    }
+}
+
+/// The last 50 jobs the app saw finish.
+public struct JobHistory: Sendable {
+    public private(set) var jobs: [FinishedJob]
+    private let file: URL
+    static let limit = 50
+
+    public static let defaultFile = URL.applicationSupportDirectory.appending(path: "Runner/history.json")
+
+    public init(file: URL = defaultFile) {
+        self.file = file
+        jobs = (try? JSONDecoder().decode([FinishedJob].self, from: Data(contentsOf: file))) ?? []
+    }
+
+    public mutating func add(_ job: FinishedJob) {
+        jobs.removeAll { $0.id == job.id }
+        jobs.insert(job, at: 0)
+        jobs = Array(jobs.prefix(Self.limit))
+        try? FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(jobs).write(to: file, options: .atomic)
+    }
+}
