@@ -6,6 +6,8 @@ import SwiftUI
 struct IconArt: View {
     enum Look { case normal, dimmed, off }
     var look = Look.normal
+    /// How far round the runner is; nil is its usual spot.
+    var laps: Double?
 
     var body: some View {
         GeometryReader { proxy in
@@ -31,7 +33,7 @@ struct IconArt: View {
                     Circle().fill(Color(red: 1, green: 0.62, blue: 0.2))
                         .stroke(background[0], lineWidth: tile * 0.035)
                         .frame(width: tile * 0.19, height: tile * 0.19)
-                        .offset(x: tile * 0.12, y: -tile * 0.13)
+                        .offset(runnerOffset(tile: tile))
                 }
             }
             .opacity(look == .dimmed ? 0.55 : 1)
@@ -40,15 +42,25 @@ struct IconArt: View {
         .aspectRatio(1, contentMode: .fit)
     }
 
+    private func runnerOffset(tile: Double) -> CGSize {
+        guard let laps else { return CGSize(width: tile * 0.12, height: -tile * 0.13) }
+        let line = CGRect(x: -tile * 0.25, y: -tile * 0.13, width: tile * 0.5, height: tile * 0.26)
+        let point = TrackGeometry(bounds: line, lanes: 1, laneWidth: 0).place(laps: laps, lane: 0).point
+        return CGSize(width: point.x, height: point.y)
+    }
+
     private var background: [Color] {
         look == .off
             ? [Color(white: 0.50), Color(white: 0.36)]
             : [Color(red: 0.25, green: 0.27, blue: 0.45), Color(red: 0.11, green: 0.12, blue: 0.24)]
     }
 
+    @MainActor func image(pixels: Int) -> CGImage? {
+        ImageRenderer(content: frame(width: CGFloat(pixels), height: CGFloat(pixels))).cgImage
+    }
+
     @MainActor func png(pixels: Int) -> Data? {
-        let renderer = ImageRenderer(content: frame(width: CGFloat(pixels), height: CGFloat(pixels)))
-        return renderer.cgImage.flatMap {
+        image(pixels: pixels).flatMap {
             NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:])
         }
     }
@@ -57,18 +69,60 @@ struct IconArt: View {
 @MainActor
 enum DockStatus {
     private static var shown: RunnerStatus?
+    private static var look = IconArt.Look.normal
+    private static let tile = NSImageView()
+    private static var lapping: Task<Void, Never>?
+    /// Where the runner is on its lap; nil is its usual spot.
+    private static var step: Int?
+    private static let stepsPerLap = 40
+    /// Each picture is drawn once, so running in the Dock costs next to nothing.
+    private static var pictures: [String: NSImage] = [:]
 
-    static func show(_ status: RunnerStatus) {
+    static func show(_ status: RunnerStatus, onBattery: Bool) {
+        let hasJobs = switch status {
+        case .running(let n), .finishing(let n), .finishingThenOn(let n), .sleeping(let n): n > 0
+        default: false
+        }
+        lap(hasJobs && !onBattery && !Motion.isReduced && !ProcessInfo.processInfo.isLowPowerModeEnabled)
+
         guard status != shown else { return }
         shown = status
-        let look: IconArt.Look = switch status {
+        look = switch status {
         case .off: .off
         case .finishing, .finishingThenOn, .stoppingNow, .turningOn, .checking, .waitingForDocker, .sleeping: .dimmed
         default: .normal
         }
-        NSApp.dockTile.contentView = NSHostingView(rootView: IconArt(look: look))
+        NSApp.dockTile.contentView = tile
         NSApp.dockTile.badgeLabel = status.badge
+        redraw()
+    }
+
+    private static func redraw() {
+        let key = "\(look) \(step ?? -1)"
+        if pictures[key] == nil {
+            let art = IconArt(look: look, laps: step.map { Double($0) / Double(stepsPerLap) })
+            pictures[key] = art.image(pixels: 256).map { NSImage(cgImage: $0, size: NSSize(width: 128, height: 128)) }
+        }
+        tile.image = pictures[key]
         NSApp.dockTile.display()
+    }
+
+    /// Sends the runner round while there are jobs.
+    private static func lap(_ on: Bool) {
+        guard on != (lapping != nil) else { return }
+        lapping?.cancel()
+        lapping = nil
+        guard on else {
+            step = nil
+            return redraw()
+        }
+        lapping = Task {
+            while !Task.isCancelled {
+                step = ((step ?? 0) + 1) % stepsPerLap
+                redraw()
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
     }
 
     /// The right-click menu. macOS adds Show and Quit itself.

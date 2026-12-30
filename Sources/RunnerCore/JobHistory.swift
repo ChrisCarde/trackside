@@ -24,11 +24,19 @@ public struct FinishedJob: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// The last 50 jobs the app saw finish.
+/// The jobs the app saw finish, newest first. It keeps more than it shows,
+/// so there is something to base the time left on.
 public struct JobHistory: Sendable {
     public private(set) var jobs: [FinishedJob]
     private let file: URL
-    static let limit = 50
+    static let limit = 500
+
+    /// What History shows.
+    public var recent: ArraySlice<FinishedJob> { jobs.prefix(50) }
+
+    public func failures(since date: Date) -> Int {
+        recent.count { $0.status == "failed" && $0.finishedAt > date }
+    }
 
     public static let defaultFile = URL.applicationSupportDirectory.appending(path: "Runner/history.json")
 

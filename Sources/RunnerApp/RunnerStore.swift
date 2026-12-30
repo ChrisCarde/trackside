@@ -10,11 +10,41 @@ final class RunnerStore {
         let usage: Usage
     }
 
+    /// A job that has ended but is still in the window: first waiting for
+    /// GitLab's result, then showing it for a moment.
+    struct Landing: Identifiable, Equatable {
+        let job: RunningJob
+        let name: String?
+        let endedAt: Date
+        var result: FinishedJob?
+        var id: Int { job.id }
+    }
+
+    /// A line in the window: a running job, or one that is landing.
+    struct Row: Identifiable, Equatable {
+        let job: RunningJob
+        let name: String
+        let ref: String?
+        let landing: Landing?
+        var id: Int { job.id }
+    }
+
     private(set) var status = RunnerStatus.checking
     private(set) var jobs: [RunningJob] = []
     private(set) var details: [Int: GitLabClient.Job] = [:]
     private(set) var samples: [Int: [Sample]] = [:]
-    private(set) var history = JobHistory()
+    private(set) var landings: [Landing] = []
+    /// Goes up whenever a group of jobs has ended and all of them passed.
+    private(set) var allPassedCount = 0
+    /// Goes up whenever a finished job moves to History.
+    private(set) var landedCount = 0
+    private var heat = Heat()
+    private(set) var styles = StyleBook()
+    private(set) var history: JobHistory
+    /// When History was last open; later failures are counted on its button.
+    private var historySeenAt: Date {
+        didSet { if demo == nil { UserDefaults.standard.set(historySeenAt, forKey: "historySeenAt") } }
+    }
     private(set) var conditions = Conditions()
     private(set) var runners: [RunnerConfig.Runner] = []
     private(set) var runnerInfo: [Int: GitLabClient.Runner] = [:]
@@ -23,32 +53,39 @@ final class RunnerStore {
 
     /// Why the runner is held back while you still want it on. Kept across
     /// launches, so a restart doesn't forget to turn it back on.
-    private(set) var hold = UserDefaults.standard.string(forKey: "hold").flatMap(HoldReason.init) {
+    private(set) var hold: HoldReason? {
         didSet {
             guard hold != oldValue else { return }
-            UserDefaults.standard.set(hold?.rawValue, forKey: "hold")
+            if demo == nil { UserDefaults.standard.set(hold?.rawValue, forKey: "hold") }
             dockerLaunchedAt = nil
             heldSince = hold == nil ? nil : .now
         }
     }
-    private var heldSince: Date? = UserDefaults.standard.string(forKey: "hold") == nil ? nil : .now
+    private var heldSince: Date?
     private var dockerLaunchedAt: Date?
     private let sleepGuard = SleepGuard()
     /// What Runner changed in Amphetamine; kept across launches so it is always undone.
-    private(set) var amphetamineUse = UserDefaults.standard.string(forKey: "amphetamineUse").flatMap(Amphetamine.Use.init) {
+    private(set) var amphetamineUse: Amphetamine.Use? {
         didSet { UserDefaults.standard.set(amphetamineUse?.rawValue, forKey: "amphetamineUse") }
     }
     private var amphetamineBusy = false
+    private var amphetamineCheckedAt = Date.distantPast
     private var sleepPending = false
     /// For trying out the sleep handling without waiting for the Mac to idle.
     private let simulateSleep = ProcessInfo.processInfo.environment["RUNNER_SIMULATE_SLEEP"] == "1"
     private var needsDocker: Bool { runners.contains(where: \.isDocker) }
 
-    /// Detailed polling only happens while the window can be seen.
-    var windowOpen = false { didSet { if windowOpen != oldValue { refreshSoon() } } }
-    private var isWatching: Bool { windowOpen && NSApp.occlusionState.contains(.visible) }
+    /// Whether any part of the window can be seen. Detailed polling only happens while it can.
+    var isWatching = false {
+        didSet {
+            guard isWatching != oldValue else { return }
+            refreshSoon()
+            if isWatching { Task { await sampleUsage() } }
+        }
+    }
 
-    private let controller = RunnerController()
+    private let demo: Demo?
+    private let controller: RunnerController
     private let conditionsMonitor = ConditionsMonitor()
     private var service: ServiceState?
     private var containers: [JobContainer] = []
@@ -58,10 +95,62 @@ final class RunnerStore {
     private var lastRunnerCheck = Date.distantPast
     private var sampleCount = 0
     private var isRefreshing = false
+    private var hasRefreshed = false
     private var tasks: [Task<Void, Never>] = []
+
+    init(demo: Demo? = .current) {
+        self.demo = demo
+        if let demo {
+            controller = RunnerController(service: demo.service)
+            history = Demo.history()
+            historySeenAt = .now.addingTimeInterval(-3000)
+        } else {
+            let saved = UserDefaults.standard
+            controller = RunnerController()
+            history = JobHistory()
+            // Failures from before the counter existed are old news.
+            historySeenAt = saved.object(forKey: "historySeenAt") as? Date ?? .now
+            hold = saved.string(forKey: "hold").flatMap(HoldReason.init)
+            heldSince = hold == nil ? nil : .now
+            amphetamineUse = saved.string(forKey: "amphetamineUse").flatMap(Amphetamine.Use.init)
+            saved.set(historySeenAt, forKey: "historySeenAt")
+        }
+    }
+
+    /// Invented jobs have no page to open.
+    var isDemo: Bool { demo != nil }
+
+    // MARK: What the window shows
+
+    /// Running and just-ended jobs together, so a job keeps its place when it ends.
+    var rows: [Row] {
+        let running = Set(jobs.map(\.id))
+        let ended = landings.filter { !running.contains($0.id) }
+        return (jobs.map { Row(job: $0, name: name(of: $0), ref: details[$0.id]?.ref ?? $0.ref, landing: nil) }
+            + ended.map { Row(job: $0.job, name: $0.result?.name ?? $0.name ?? "Job \($0.id)",
+                              ref: $0.result?.ref ?? $0.job.ref, landing: $0) })
+            .sorted { ($0.job.startedAt, $0.id) < ($1.job.startedAt, $1.id) }
+    }
+
+    private func name(of job: RunningJob) -> String { details[job.id]?.name ?? "Job \(job.id)" }
+
+    /// How long this job usually takes, if the app has seen it pass before.
+    func usualDuration(of job: RunningJob) -> TimeInterval? {
+        guard let name = details[job.id]?.name else { return nil }
+        return TimeLeft.usual(name: name, projectPath: job.projectPath, in: history.jobs)
+    }
+
+    /// Share of the CPU it may use, 0 to 1.
+    func effort(of job: RunningJob) -> Double? {
+        samples[job.id]?.last.map { $0.usage.cores / max(coreLimit(for: job), 0.1) }
+    }
+
+    var unseenFailures: Int { history.failures(since: historySeenAt) }
+    func markHistorySeen() { historySeenAt = .now }
 
     func start() {
         guard tasks.isEmpty else { return }
+        if let demo { Task { await demo.play(on: self) } }
         tasks = [
             Task { [weak self] in
                 while let self, !Task.isCancelled {
@@ -116,8 +205,8 @@ final class RunnerStore {
         }
     }
 
-    func confirmStopNow() {
-        if !jobs.isEmpty {
+    func confirmStopNow(asking: Bool = true) {
+        if asking && !jobs.isEmpty {
             let alert = NSAlert()
             alert.messageText = "Stop now?"
             alert.informativeText = "\(jobs.count == 1 ? "1 running job" : "\(jobs.count) running jobs") will fail in GitLab."
@@ -139,16 +228,22 @@ final class RunnerStore {
         isRefreshing = true
         defer { isRefreshing = false }
 
-        let config = RunnerConfig.load()
+        let config = demo?.config ?? RunnerConfig.load()
         runners = config?.runners ?? []
-        conditions = conditionsMonitor.current()
+        conditions = demo == nil ? conditionsMonitor.current() : Conditions()
         service = await controller.state()
 
-        if needsDocker { dockerAvailable = await DockerGuard.ping() }
-        sleepPending = simulateSleep ? true : await sleepGuard.sleepPending()
+        if let demo {
+            (dockerAvailable, sleepPending) = (demo.dockerUp, demo.sleepPending)
+        } else {
+            if needsDocker { dockerAvailable = await DockerGuard.ping() }
+            sleepPending = simulateSleep ? true : await sleepGuard.sleepPending()
+        }
         await applyHolds()
 
-        if case .running = service {
+        if let demo {
+            if case .running = service { update(jobs: demo.poll()) } else { update(jobs: [], certain: true) }
+        } else if case .running = service {
             let listed = await fetchListedJobs(config?.jobListURL)
             await checkDocker(needed: listed == nil)
             update(jobs: listed ?? Docker.jobs(in: containers))
@@ -160,9 +255,10 @@ final class RunnerStore {
             sleepGuard.keepAwake(jobs: 0, onPower: true)
             await updateAmphetamine()
         }
+        hasRefreshed = true
         await updateStatus()
         lookUpDetails()
-        if isWatching { checkRunners() }
+        if isWatching, demo == nil { checkRunners() }
     }
 
     private func fetchListedJobs(_ url: URL?) async -> [RunningJob]? {
@@ -212,7 +308,11 @@ final class RunnerStore {
     /// Keeps the Mac awake with the lid closed while jobs run, through Amphetamine.
     private func updateAmphetamine() async {
         let engage = Amphetamine.wanted(jobs: jobs.count, batteryPercent: conditions.batteryPercent)
-        guard engage != (amphetamineUse != nil), !amphetamineBusy else { return }
+        // While relying on your session, look every 30 s in case it has ended.
+        let relyingOnYours = engage && (amphetamineUse == .yourSessionCovers || amphetamineUse == .changedYourSession)
+            && Date.now.timeIntervalSince(amphetamineCheckedAt) >= 30
+        guard engage != (amphetamineUse != nil) || relyingOnYours, !amphetamineBusy else { return }
+        amphetamineCheckedAt = .now
         if engage && !Amphetamine.isInstalled { return }
         amphetamineBusy = true
         defer { amphetamineBusy = false }
@@ -230,6 +330,7 @@ final class RunnerStore {
 
     private func launchDocker() {
         dockerLaunchedAt = .now
+        guard demo == nil else { return }
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.docker.docker") else { return }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
@@ -238,6 +339,7 @@ final class RunnerStore {
 
     private var dockerSlow: Bool {
         guard hold == .docker else { return false }
+        if let demo { return demo.dockerSlow }
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.docker.docker") == nil
             || Date.now.timeIntervalSince(heldSince ?? .now) > 180
     }
@@ -248,7 +350,7 @@ final class RunnerStore {
             service: service, phase: phase, jobs: jobs.count,
             needsDocker: needsDocker, dockerAvailable: dockerAvailable,
             hold: hold, dockerSlow: dockerSlow)
-        DockStatus.show(status)
+        DockStatus.show(status, onBattery: conditions.batteryPercent != nil)
     }
 
     /// A job must be missing twice before it counts as finished, so one failed
@@ -271,29 +373,58 @@ final class RunnerStore {
         for index in current.indices {
             if let start = starts[current[index].id] { current[index].startedAt = start }
         }
+        if hasRefreshed, !seen.isSubset(of: starts.keys) { Sounds.play(.started) }
         jobs = current.sorted { $0.startedAt < $1.startedAt }
+        styles.assign(to: jobs.map(\.id) + landings.map(\.id))
     }
 
     private func finish(_ job: RunningJob) {
         let known = details[job.id]
         let finishedAt = Date.now
-        samples[job.id] = nil
+        landings.removeAll { $0.id == job.id }
+        landings.append(Landing(job: job, name: known?.name, endedAt: finishedAt))
         Task {
             // GitLab can lag a moment behind the runner.
             var latest: GitLabClient.Job?
             for delay in [1, 4, 15] {
                 try? await Task.sleep(for: .seconds(delay))
-                latest = await GitLabClient.job(job.id, at: job.url)
+                latest = await fetchDetails(job)
                 if latest?.isFinished == true { break }
             }
             let info = latest ?? known
-            history.add(FinishedJob(
+            let result = FinishedJob(
                 id: job.id, url: job.url, name: info?.name ?? "Job \(job.id)", ref: info?.ref ?? job.ref,
                 projectPath: job.projectPath, status: latest?.isFinished == true ? latest?.status : nil,
-                duration: latest?.duration ?? finishedAt.timeIntervalSince(job.startedAt), finishedAt: finishedAt))
+                duration: latest?.duration ?? finishedAt.timeIntervalSince(job.startedAt), finishedAt: finishedAt)
+            history.add(result)
+            land(result)
             details[job.id] = nil
+            samples[job.id] = nil
             lastLookup[job.id] = nil
+            try? await Task.sleep(for: .seconds(4))
+            landings.removeAll { $0.id == job.id }
+            landedCount += 1
         }
+    }
+
+    private func land(_ result: FinishedJob) {
+        if let index = landings.firstIndex(where: { $0.id == result.id }) { landings[index].result = result }
+        let outcome = Race.Outcome(status: result.status)
+        let othersLeft = !jobs.isEmpty || landings.contains { $0.result == nil }
+        let allPassed = heat.finish(outcome, othersLeft: othersLeft)
+        if outcome == .failed { Sounds.play(.failed) }
+        guard outcome == .passed else { return }
+        Task {
+            // Its runner is still on the way to the finish line.
+            try? await Task.sleep(for: .seconds(1.3))
+            Sounds.play(allPassed ? .allPassed : .passed)
+            if allPassed { allPassedCount += 1 }
+        }
+    }
+
+    private func fetchDetails(_ job: RunningJob) async -> GitLabClient.Job? {
+        if let demo { return demo.details(job.id) }
+        return await GitLabClient.job(job.id, at: job.url)
     }
 
     private func lookUpDetails() {
@@ -301,7 +432,7 @@ final class RunnerStore {
             guard Date.now.timeIntervalSince(lastLookup[job.id] ?? .distantPast) > 30 else { continue }
             lastLookup[job.id] = .now
             Task {
-                if let info = await GitLabClient.job(job.id, at: job.url) { details[job.id] = info }
+                if let info = await fetchDetails(job) { details[job.id] = info }
             }
         }
     }
@@ -317,10 +448,15 @@ final class RunnerStore {
 
     private func sampleUsage() async {
         guard !jobs.isEmpty, case .running(let pid) = service else { return }
-        async let dockerUsage = Docker.usageByJob(containers)
-        async let shellUsage = ShellJobs.usage(under: pid)
-        var usage = await dockerUsage
-        if let job = shellJob, let shell = await shellUsage { usage[job.id] = shell }
+        var usage: [Int: Usage]
+        if let demo {
+            usage = demo.usage()
+        } else {
+            async let dockerUsage = Docker.usageByJob(containers)
+            async let shellUsage = ShellJobs.usage(under: pid)
+            usage = await dockerUsage
+            if let job = shellJob, let shell = await shellUsage { usage[job.id] = shell }
+        }
 
         sampleCount += 1
         for job in jobs {

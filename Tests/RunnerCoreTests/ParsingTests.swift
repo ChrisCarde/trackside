@@ -111,12 +111,13 @@ import Testing
         let file = URL.temporaryDirectory.appending(path: "\(UUID())/history.json")
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         var history = JobHistory(file: file)
-        for id in 1...60 {
+        for id in 1...510 {
             history.add(FinishedJob(id: id, url: URL(string: "https://h/p/-/jobs/\(id)")!, name: "j", ref: nil,
                                     projectPath: "p", status: "success", duration: 1, finishedAt: now))
         }
-        #expect(history.jobs.count == 50)
-        #expect(JobHistory(file: file).jobs.first?.id == 60)
+        #expect(history.jobs.count == 500)
+        #expect(history.recent.count == 50)
+        #expect(JobHistory(file: file).jobs.first?.id == 510)
     }
 
     @Test func hints() {
@@ -159,6 +160,10 @@ import Testing
         #expect(A.plan(engage: true, use: nil, state: yours) == ([.enableClosedDisplay], .changedYourSession))
         #expect(A.plan(engage: true, use: nil, state: yoursClosed) == ([], .yourSessionCovers))
         #expect(A.plan(engage: true, use: .ownSession, state: ours) == ([], .ownSession))
+        #expect(A.plan(engage: true, use: .ownSession, state: none) == ([], .ownSession))
+        #expect(A.plan(engage: true, use: .yourSessionCovers, state: none) == ([.startSession, .enableClosedDisplay], .ownSession))
+        #expect(A.plan(engage: true, use: .changedYourSession, state: none) == ([.startSession, .enableClosedDisplay], .ownSession))
+        #expect(A.plan(engage: true, use: .yourSessionCovers, state: yoursClosed) == ([], .yourSessionCovers))
         #expect(A.plan(engage: false, use: .ownSession, state: ours) == ([.endSession], nil))
         // You replaced Runner's session with your own: leave it alone.
         #expect(A.plan(engage: false, use: .ownSession, state: yoursClosed) == ([], nil))

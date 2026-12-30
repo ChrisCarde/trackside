@@ -49,7 +49,11 @@ public enum Amphetamine {
             if !state.active { return ([.startSession, .enableClosedDisplay], .ownSession) }
             if !state.closedDisplay { return ([.enableClosedDisplay], .changedYourSession) }
             return ([], .yourSessionCovers)
+        case (true, .yourSessionCovers?) where !state.active, (true, .changedYourSession?) where !state.active:
+            // Your session ended while jobs still run: take over with Runner's own.
+            return ([.startSession, .enableClosedDisplay], .ownSession)
         case (true, let use?):
+            // If you ended Runner's own session, that was deliberate: leave it.
             return ([], use)
         case (false, .ownSession?):
             // Only end it if it is still Runner's open-ended session.

@@ -10,6 +10,8 @@ public struct RunnerConfig: Equatable, Sendable {
         public var executor = ""
         public var cpus: Double?
 
+        public init() {}
+
         public var isDocker: Bool { executor.hasPrefix("docker") }
         public var label: String { isDocker ? "Docker" : executor == "shell" ? "macOS shell" : executor }
         public var host: String? { URL(string: url)?.host() }

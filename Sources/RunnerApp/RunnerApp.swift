@@ -26,13 +26,14 @@ enum Main {
 
 struct RunnerApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
-    @AppStorage("showInMenuBar") private var showInMenuBar = false
+    @AppStorage("showInMenuBar", store: Demo.settings) private var showInMenuBar = false
 
     var body: some Scene {
-        Window("Runner", id: "main") {
+        Window("Runner", id: JobsWindow.id) {
             JobsWindow(store: delegate.store)
         }
-        .defaultSize(width: 560, height: 440)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 640, height: 560)
 
         Settings { SettingsView() }
 
@@ -116,7 +117,7 @@ private struct MenuBarMenu: View {
         }
         Divider()
         Button("Open Runner") {
-            openWindow(id: "main")
+            openWindow(id: JobsWindow.id)
             NSApp.activate()
         }
         SettingsLink()

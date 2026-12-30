@@ -3,13 +3,25 @@ import Foundation
 /// Read-only GitLab lookups through `glab`, which keeps the token to itself.
 public enum GitLabClient {
     public struct Job: Decodable, Equatable, Sendable {
-        public struct Runner: Decodable, Equatable, Sendable { public let id: Int }
+        public struct Runner: Decodable, Equatable, Sendable {
+            public let id: Int
+            public init(id: Int) { self.id = id }
+        }
         public let name: String
         public let status: String
         public let ref: String?
         public let started_at: String?
         public let duration: Double?
         public let runner: Runner?
+
+        public init(name: String, status: String, ref: String?, duration: Double? = nil, runner: Runner? = nil) {
+            self.name = name
+            self.status = status
+            self.ref = ref
+            self.started_at = nil
+            self.duration = duration
+            self.runner = runner
+        }
 
         public var startedAt: Date? {
             started_at.flatMap {
