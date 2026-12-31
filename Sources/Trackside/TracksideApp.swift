@@ -42,8 +42,13 @@ struct TracksideApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 640, height: 560)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                if let updates = delegate.updates { CheckForUpdates(updates: updates) }
+            }
+        }
 
-        Settings { SettingsWindow(model: delegate.settings, store: delegate.store) }
+        Settings { SettingsWindow(model: delegate.settings, store: delegate.store, updates: delegate.updates) }
 
         MenuBarExtra(isInserted: $showInMenuBar) {
             MenuBarMenu(store: delegate.store)
@@ -57,7 +62,15 @@ struct TracksideApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = RunnerStore()
     let settings = SettingsModel()
+    let updates = Installation.needsMoving ? nil : Updates()
     private lazy var quitter = Quitter(store: store)
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard Installation.needsMoving else { return }
+        Installation.askToMove()
+        // Nothing has started yet, so there is nothing to wind down.
+        exit(0)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store.start()
@@ -76,6 +89,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { DockStatus.menu(for: store) }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { quitter.shouldTerminate() }
+}
+
+private struct CheckForUpdates: View {
+    let updates: Updates
+
+    var body: some View {
+        Button("Check for Updates…") { updates.check() }
+            .disabled(!updates.canCheck)
+    }
 }
 
 private struct MenuBarLabel: View {

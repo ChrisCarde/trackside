@@ -13,6 +13,11 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSAppleEventsUsageDescription</key><string>Trackside asks Amphetamine to keep the Mac awake with the lid closed while CI jobs run.</string>
+	<key>SUFeedURL</key><string>https://github.com/ChrisCarde/trackside/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key><string>+VB2ijWx3xcXaDYasspTOEzfLn79XLrf2AS1JT29pvQ=</string>
+	<key>SURequireSignedFeed</key><true/>
+	<key>SURequireFeedBundleIdentifier</key><true/>
+	<key>SUVerifyUpdateBeforeExtraction</key><true/>
 	<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>
 </plist>

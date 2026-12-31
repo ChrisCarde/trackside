@@ -25,6 +25,6 @@ If a release turns out bad, publish a fixed one with a higher number. Deleting i
 
 - **Certificate:** a "Developer ID Application" certificate in the keychain.
 - **Notarization:** `xcrun notarytool store-credentials trackside` asks for the Apple Account, team and an [app-specific password](https://support.apple.com/102654).
-- **Update key:** import it with `generate_keys -f <file>` from `.build/artifacts/sparkle/Sparkle/bin`. The matching public key is in `Info.plist`. Keep a backup outside the Mac, and never in this repository.
+- **Update key:** import it with `generate_keys --account trackside -f <file>` from `.build/artifacts/sparkle/Sparkle/bin`. The matching public key is in `Info.plist`. Keep a backup outside the Mac, and never in this repository. The first release asks whether `generate_appcast` may use the key; choose Always Allow.
 
 If the certificate changes, keep the update key, and the other way round. Installed copies accept a change of one of them, not of both at once.

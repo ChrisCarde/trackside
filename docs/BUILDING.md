@@ -9,7 +9,7 @@ scripts/build-app.sh            # makes build/Trackside.app
 scripts/build-app.sh --install  # also copies it to /Applications
 ```
 
-An app you build yourself doesn't update itself.
+An app you build yourself has no updater, so nothing replaces your build.
 
 ## Develop
 
@@ -20,7 +20,7 @@ TRACKSIDE_DEMO=tour swift run Trackside
 
 `Sources/RunnerCore` holds the logic, and `Sources/Trackside` the interface.
 
-**Without `TRACKSIDE_DEMO`, the app controls the real GitLab Runner on your Mac.** Demo mode plays invented jobs and never touches the real runner, Docker, GitLab or your settings. The scenes are `tour`, `off`, `idle`, `running`, `busy` (20 jobs), `passed`, `failed`, `finishing`, `docker`, `dockerslow`, `sleep`, `problem`, `quit`, `settings` and `setup`.
+**Without `TRACKSIDE_DEMO`, the app controls the real GitLab Runner on your Mac.** Demo mode plays invented jobs and never touches the real runner, Docker, GitLab or your settings. The scenes are `tour`, `off`, `idle`, `running`, `busy` (20 jobs), `passed`, `failed`, `finishing`, `docker`, `dockerslow`, `sleep`, `problem`, `quit`, `settings`, `setup` and `alwayson` (GitLab Runner already starts at login).
 
 | Variable | |
 |---|---|

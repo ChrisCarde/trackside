@@ -26,16 +26,16 @@ You can change this later in Settings, under App.
 
 ## Update
 
-Trackside offers new versions by itself if you allow it, or choose **Trackside > Check for Updates…**. Running jobs finish before it updates.
+Trackside offers new versions by itself if you allow it, or choose **Trackside > Check for Updates…**. If jobs are running, they can finish first.
 
 ## Uninstall
 
-1. If GitLab Runner should keep working without Trackside, choose **Keep it always on** in Settings, under App.
+1. If GitLab Runner should keep working without Trackside, set **Run GitLab Runner** to **Always on** in Settings, under App.
 2. Quit Trackside and move it to the Trash.
 3. To remove its data as well:
 
    ```sh
-   rm -r ~/Library/Application\ Support/Trackside
+   rm -rf ~/Library/Application\ Support/Trackside ~/Library/Caches/com.carde.trackside
    defaults delete com.carde.trackside
    rm -f ~/.gitlab-runner/config.toml.bak-trackside
    ```

@@ -3,6 +3,8 @@
 
 app=build/Trackside.app
 sparkle=.build/artifacts/sparkle/Sparkle/bin
+# The update key's name in the keychain.
+update_key=trackside
 
 plist_get() { plutil -extract "$1" raw -o - "$2"; }
 

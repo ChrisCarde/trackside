@@ -7,6 +7,7 @@ import SwiftUI
 struct AppPanel: View {
     let model: SettingsModel
     let store: RunnerStore
+    let updates: Updates?
     @AppStorage("showInMenuBar", store: Demo.settings) private var showInMenuBar = false
     @AppStorage(Sounds.setting, store: Demo.settings) private var playSounds = false
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
@@ -24,6 +25,9 @@ struct AppPanel: View {
                 Toggle(isOn: Binding(get: { openAtLogin }, set: setOpenAtLogin)) {
                     Text("Open at login")
                     Text(loginError ?? loginNote)
+                }
+                if let updates {
+                    Toggle("Check for updates automatically", isOn: Bindable(updates).checksAutomatically)
                 }
                 Toggle("Show in menu bar", isOn: $showInMenuBar)
                 Toggle(isOn: $playSounds) {
@@ -53,7 +57,7 @@ struct AppPanel: View {
         .formStyle(.grouped)
         .tint(Theme.amber)
         .scrollContentBackground(.hidden)
-        .scrollDisabled(true)
+        .scrollBounceBehavior(.basedOnSize)
         .contentMargins(.all, 0, for: .scrollContent)
         .onChange(of: playSounds) { if playSounds { Sounds.play(.passed) } }
         .onAppear { openAtLogin = SMAppService.mainApp.status == .enabled }

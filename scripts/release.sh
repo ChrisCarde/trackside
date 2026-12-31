@@ -42,7 +42,7 @@ identities="$(security find-identity -v -p codesigning | grep "${SIGN_IDENTITY:-
 xcrun notarytool history --keychain-profile "$notary_profile" >/dev/null 2>&1 ||
     fail "notarization isn't set up; see docs/RELEASING.md"
 swift package resolve
-[[ "$("$sparkle/generate_keys" -p)" == "$(plist_get SUPublicEDKey "$info")" ]] ||
+[[ "$("$sparkle/generate_keys" --account "$update_key" -p)" == "$(plist_get SUPublicEDKey "$info")" ]] ||
     fail "the update key in the keychain doesn't match SUPublicEDKey in $info"
 
 # Until everything is built, a failure puts the version back.
@@ -88,7 +88,7 @@ spctl --assess --type open --context context:primary-signature "$dmg"
 
 step "Making the update list"
 printf '%s\n' "$notes" >"$out/Trackside.md"
-"$sparkle/generate_appcast" --embed-release-notes --maximum-deltas 0 \
+"$sparkle/generate_appcast" --account "$update_key" --embed-release-notes --maximum-deltas 0 \
     --download-url-prefix "https://github.com/ChrisCarde/trackside/releases/download/$tag/" \
     --link "https://github.com/ChrisCarde/trackside" "$out"
 grep -q "<sparkle:shortVersionString>$version<" "$out/appcast.xml" || fail "the update list lacks $version"
