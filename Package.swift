@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "Runner",
+    name: "Trackside",
     platforms: [.macOS(.v26)],
     targets: [
         .target(name: "RunnerCore"),
-        .executableTarget(name: "RunnerApp", dependencies: ["RunnerCore"]),
+        .executableTarget(name: "Trackside", dependencies: ["RunnerCore"]),
         .testTarget(name: "RunnerCoreTests", dependencies: ["RunnerCore"]),
     ]
 )

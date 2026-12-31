@@ -16,7 +16,7 @@ struct AppPanel: View {
             Section {
                 Toggle(isOn: Binding(get: { openAtLogin }, set: setOpenAtLogin)) {
                     Text("Open at login")
-                    Text(loginError ?? (openAtLogin ? "GitLab Runner starts with it." : "GitLab Runner stays off after a restart until you open Runner."))
+                    Text(loginError ?? (openAtLogin ? "GitLab Runner starts with it." : "GitLab Runner stays off after a restart until you open Trackside."))
                 }
                 Toggle("Show in menu bar", isOn: $showInMenuBar)
                 Toggle(isOn: $playSounds) {

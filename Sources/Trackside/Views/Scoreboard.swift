@@ -22,7 +22,7 @@ struct Scoreboard: View {
                         details
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Toggle("Runner", isOn: Binding(get: { store.status.isOn }, set: { store.setOn($0) }))
+                    Toggle("GitLab Runner", isOn: Binding(get: { store.status.isOn }, set: { store.setOn($0) }))
                         .toggleStyle(.switch)
                         .controlSize(.large)
                         .tint(Theme.amber)
@@ -55,8 +55,8 @@ struct Scoreboard: View {
     @ViewBuilder private var details: some View {
         Group {
             if case .waitingForDocker(let slow) = store.status {
-                Text(slow ? "Open Docker Desktop to check on it. Runner starts taking jobs once Docker is ready."
-                          : "Starting Docker Desktop. Runner starts taking jobs once Docker is ready.")
+                Text(slow ? "Open Docker Desktop to check on it. GitLab Runner starts taking jobs once Docker is ready."
+                          : "Starting Docker Desktop. GitLab Runner starts taking jobs once Docker is ready.")
             } else if case .sleeping(let jobs) = store.status {
                 Text(jobs > 0 ? "The Mac sleeps once they're done, and the runner starts again when you're back."
                               : "The runner starts again when you're back.")

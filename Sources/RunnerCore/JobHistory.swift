@@ -38,7 +38,7 @@ public struct JobHistory: Sendable {
         recent.count { $0.status == "failed" && $0.finishedAt > date }
     }
 
-    public static let defaultFile = URL.applicationSupportDirectory.appending(path: "Runner/history.json")
+    public static let defaultFile = URL.applicationSupportDirectory.appending(path: "Trackside/history.json")
 
     public init(file: URL = defaultFile) {
         self.file = file

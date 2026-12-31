@@ -194,7 +194,7 @@ public actor ConfigSaver {
     }
 
     public nonisolated static func backupURL(for url: URL) -> URL {
-        url.deletingLastPathComponent().appending(path: url.lastPathComponent + ".bak-runner-app")
+        url.deletingLastPathComponent().appending(path: url.lastPathComponent + ".bak-trackside")
     }
 
     /// Copies the file as it is now before the next change.
@@ -208,13 +208,13 @@ public actor ConfigSaver {
         guard file != original else { return RunnerSettings(file) }
 
         // A private copy next to the original, so it can take its place in one move.
-        let draft = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).runner-app-\(UUID().uuidString)")
+        let draft = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).trackside-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: draft) }
         let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] ?? 0o600
         try Self.create(draft, file.bytes, mode: 0o600)
         if let problem = try await check(draft) {
             // Not our doing if the file had the same problem before.
-            let copy = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).runner-app-\(UUID().uuidString)")
+            let copy = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).trackside-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: copy) }
             try Self.create(copy, original.bytes, mode: 0o600)
             guard try await check(copy) == problem else { throw Refused("GitLab Runner wouldn't accept this, so nothing was changed. \(problem)") }

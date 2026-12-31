@@ -64,7 +64,7 @@ final class RunnerStore {
     private var heldSince: Date?
     private var dockerLaunchedAt: Date?
     private let sleepGuard = SleepGuard()
-    /// What Runner changed in Amphetamine; kept across launches so it is always undone.
+    /// What Trackside changed in Amphetamine; kept across launches so it is always undone.
     private(set) var amphetamineUse: Amphetamine.Use? {
         didSet { UserDefaults.standard.set(amphetamineUse?.rawValue, forKey: Amphetamine.useKey) }
     }
@@ -72,7 +72,7 @@ final class RunnerStore {
     private var amphetamineCheckedAt = Date.distantPast
     private var sleepPending = false
     /// For trying out the sleep handling without waiting for the Mac to idle.
-    private let simulateSleep = ProcessInfo.processInfo.environment["RUNNER_SIMULATE_SLEEP"] == "1"
+    private let simulateSleep = ProcessInfo.processInfo.environment["TRACKSIDE_SIMULATE_SLEEP"] == "1"
     private var needsDocker: Bool { runners.contains(where: \.isDocker) }
 
     /// Whether any part of the window can be seen. Detailed polling only happens while it can.
@@ -371,7 +371,7 @@ final class RunnerStore {
     /// Keeps the Mac awake with the lid closed while jobs run, through Amphetamine.
     private func updateAmphetamine() async {
         let engage = Amphetamine.wanted(jobs: jobs.count, batteryPercent: conditions.batteryPercent)
-        // Look every 30 s in case your session is about to end, has ended, or has replaced Runner's.
+        // Look every 30 s in case your session is about to end, has ended, or has replaced Trackside's.
         let isDue = engage && Date.now.timeIntervalSince(amphetamineCheckedAt) >= 30
         guard engage != (amphetamineUse != nil) || isDue, !amphetamineBusy else { return }
         amphetamineCheckedAt = .now

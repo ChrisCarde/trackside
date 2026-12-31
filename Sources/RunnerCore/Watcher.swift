@@ -2,7 +2,7 @@ import AppKit
 
 /// Turns the runner off when the app is gone without having done so itself, after a crash or Force Quit.
 ///
-/// It runs as a second process, `Runner --watch <pid>`. After a normal quit it finds the runner off and just ends.
+/// It runs as a second process, `Trackside --watch <pid>`. After a normal quit it finds the runner off and just ends.
 public struct Watcher: Sendable {
     let service: any ServiceControl
     /// Returns once the app is gone.

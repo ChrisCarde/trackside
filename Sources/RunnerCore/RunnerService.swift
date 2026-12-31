@@ -27,8 +27,8 @@ public struct ServiceError: LocalizedError, Equatable {
 
 /// The Homebrew launchd service.
 public struct LaunchdService: ServiceControl {
-    /// `RUNNER_SERVICE` points the app at another service's plist, for trying it out.
-    private static let plist = ProcessInfo.processInfo.environment["RUNNER_SERVICE"].map(URL.init(fileURLWithPath:))
+    /// `TRACKSIDE_SERVICE` points the app at another service's plist, for trying it out.
+    private static let plist = ProcessInfo.processInfo.environment["TRACKSIDE_SERVICE"].map(URL.init(fileURLWithPath:))
         ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/LaunchAgents/sh.brew.gitlab-runner.plist")
     private var plist: URL { Self.plist }
     private var domain: String { "gui/\(getuid())" }

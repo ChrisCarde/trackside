@@ -235,7 +235,7 @@ echo "hi"
         #expect(try read(url) == sample.replacing("concurrent = 20", with: "concurrent = 6"))
         #expect(try read(ConfigSaver.backupURL(for: url)) == sample)
         #expect(try mode(url) == 0o600 && mode(ConfigSaver.backupURL(for: url)) == 0o600)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["config.toml", "config.toml.bak-runner-app"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["config.toml", "config.toml.bak-trackside"])
     }
 
     @Test func refusesWhatGitLabRunnerRefuses() async throws {
@@ -262,12 +262,12 @@ echo "hi"
     }
 
     @Test func explainsTheProblem() {
-        let file = URL(fileURLWithPath: "/tmp/x/.config.toml.runner-app-1")
+        let file = URL(fileURLWithPath: "/tmp/x/.config.toml.trackside-1")
         #expect(ConfigSaver.problem(in: """
         Runtime platform   arch=arm64
         \u{1B}[31;1mFATAL: decoding config: decoding configuration file: toml: line 1 (last key "concurrent"): incompatible types\u{1B}[0;m
         """, file: file) == "toml: line 1 (last key \"concurrent\"): incompatible types")
-        #expect(ConfigSaver.problem(in: "FATAL: 1 unknown key(s) found in /tmp/x/.config.toml.runner-app-1:\n  unknown key: runners.docker.cpuz", file: file)
+        #expect(ConfigSaver.problem(in: "FATAL: 1 unknown key(s) found in /tmp/x/.config.toml.trackside-1:\n  unknown key: runners.docker.cpuz", file: file)
             == "1 unknown key(s) found in config.toml: unknown key: runners.docker.cpuz")
         #expect(ConfigSaver.problem(in: "", file: file) == "It gave no reason.")
     }

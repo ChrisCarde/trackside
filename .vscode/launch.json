@@ -5,20 +5,20 @@
             "request": "launch",
             "args": [],
             "cwd": "${workspaceFolder:mac-gitlab-runner-frontend}",
-            "name": "Debug RunnerApp",
-            "target": "RunnerApp",
+            "name": "Debug Trackside",
+            "target": "Trackside",
             "configuration": "debug",
-            "preLaunchTask": "swift: Build Debug RunnerApp"
+            "preLaunchTask": "swift: Build Debug Trackside"
         },
         {
             "type": "swift",
             "request": "launch",
             "args": [],
             "cwd": "${workspaceFolder:mac-gitlab-runner-frontend}",
-            "name": "Release RunnerApp",
-            "target": "RunnerApp",
+            "name": "Release Trackside",
+            "target": "Trackside",
             "configuration": "release",
-            "preLaunchTask": "swift: Build Release RunnerApp"
+            "preLaunchTask": "swift: Build Release Trackside"
         }
     ]
 }

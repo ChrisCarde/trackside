@@ -4,7 +4,7 @@ import Foundation
 public enum DockerGuard {
     /// The Docker socket: `DOCKER_HOST` if it names one, else Docker Desktop's, else the system one.
     public static func socketPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
-        if let override = environment["RUNNER_DOCKER_SOCKET"] { return override }
+        if let override = environment["TRACKSIDE_DOCKER_SOCKET"] { return override }
         if let host = environment["DOCKER_HOST"], host.hasPrefix("unix://") { return String(host.dropFirst(7)) }
         let desktop = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".docker/run/docker.sock").path()
         return FileManager.default.fileExists(atPath: desktop) ? desktop : "/var/run/docker.sock"

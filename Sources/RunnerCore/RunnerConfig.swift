@@ -22,8 +22,8 @@ public struct RunnerConfig: Equatable, Sendable {
 
     public init() {}
 
-    /// `RUNNER_CONFIG` points the app at another file, for trying it out with fake jobs.
-    public static let defaultURL = ProcessInfo.processInfo.environment["RUNNER_CONFIG"].map(URL.init(fileURLWithPath:))
+    /// `TRACKSIDE_CONFIG` points the app at another file, for trying it out with fake jobs.
+    public static let defaultURL = ProcessInfo.processInfo.environment["TRACKSIDE_CONFIG"].map(URL.init(fileURLWithPath:))
         ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: ".gitlab-runner/config.toml")
 
     public static func load(from url: URL = defaultURL) -> RunnerConfig? {

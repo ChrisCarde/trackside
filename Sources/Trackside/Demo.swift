@@ -1,17 +1,17 @@
 import AppKit
 import RunnerCore
 
-/// Invented jobs for trying out the interface: `RUNNER_DEMO=<scene>`.
+/// Invented jobs for trying out the interface: `TRACKSIDE_DEMO=<scene>`.
 /// Never touches the real runner, Docker, GitLab, job history or saved settings.
 @MainActor
 final class Demo {
     enum Scene: String { case tour, off, idle, running, busy, passed, failed, finishing, quit, docker, dockerslow, sleep, problem, settings }
 
-    static let current = ProcessInfo.processInfo.environment["RUNNER_DEMO"].map { Demo(Scene(rawValue: $0) ?? .tour) }
-    nonisolated static let reduceMotion = ProcessInfo.processInfo.environment["RUNNER_DEMO_REDUCE_MOTION"] == "1"
+    static let current = ProcessInfo.processInfo.environment["TRACKSIDE_DEMO"].map { Demo(Scene(rawValue: $0) ?? .tour) }
+    nonisolated static let reduceMotion = ProcessInfo.processInfo.environment["TRACKSIDE_DEMO_REDUCE_MOTION"] == "1"
     /// Settings switched in a demo stay in the demo.
-    static let settings = ProcessInfo.processInfo.environment["RUNNER_DEMO"] == nil
-        ? UserDefaults.standard : UserDefaults(suiteName: "runner-demo") ?? .standard
+    static let settings = ProcessInfo.processInfo.environment["TRACKSIDE_DEMO"] == nil
+        ? UserDefaults.standard : UserDefaults(suiteName: "trackside-demo") ?? .standard
 
     private struct Job {
         let running: RunningJob
@@ -62,7 +62,7 @@ final class Demo {
 
     /// An invented `config.toml`, so Settings has something to change.
     static let configURL: URL = {
-        let folder = URL.temporaryDirectory.appending(path: "runner-demo")
+        let folder = URL.temporaryDirectory.appending(path: "trackside-demo")
         let file = folder.appending(path: "config.toml")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? Data("""
@@ -99,7 +99,7 @@ final class Demo {
 
     /// Past runs, so there are estimates and a failure you haven't seen.
     static func history() -> JobHistory {
-        let file = URL.temporaryDirectory.appending(path: "runner-demo.json")
+        let file = URL.temporaryDirectory.appending(path: "trackside-demo.json")
         try? FileManager.default.removeItem(at: file)
         var history = JobHistory(file: file)
         for (index, kind) in (kinds + kinds).enumerated() where kind.name != "db:drift" {

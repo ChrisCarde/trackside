@@ -18,7 +18,7 @@ enum Main {
             }
             RunLoop.main.run()
         } else {
-            RunnerApp.main()
+            TracksideApp.main()
         }
     }
 
@@ -32,12 +32,12 @@ enum Main {
     }
 }
 
-struct RunnerApp: App {
+struct TracksideApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @AppStorage("showInMenuBar", store: Demo.settings) private var showInMenuBar = false
 
     var body: some Scene {
-        Window("Runner", id: JobsWindow.id) {
+        Window("Trackside", id: JobsWindow.id) {
             JobsWindow(store: delegate.store)
         }
         .windowStyle(.hiddenTitleBar)
@@ -108,11 +108,11 @@ private struct MenuBarMenu: View {
             Button(action.title) { action.perform(on: store) }
         }
         Divider()
-        Button("Open Runner") {
+        Button("Open Trackside") {
             openWindow(id: JobsWindow.id)
             NSApp.activate()
         }
         SettingsLink()
-        Button("Quit Runner") { NSApp.terminate(nil) }
+        Button("Quit Trackside") { NSApp.terminate(nil) }
     }
 }

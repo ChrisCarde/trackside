@@ -12,11 +12,11 @@ public enum Amphetamine {
     /// A timed session of yours is replaced by one this long when it is about to end.
     public static let extensionMinutes = 30
 
-    /// What Runner did, so it can undo exactly that.
+    /// What Trackside did, so it can undo exactly that.
     public enum Use: String, Sendable {
-        /// Runner started an open-ended session; it ends it.
+        /// Trackside started an open-ended session; it ends it.
         case ownSession
-        /// Your session was running; Runner turned closed-display mode on and turns it back off.
+        /// Your session was running; Trackside turned closed-display mode on and turns it back off.
         case changedYourSession
         /// Your session already kept the Mac awake with the lid closed; nothing to undo.
         case yourSessionCovers
@@ -66,22 +66,22 @@ public enum Amphetamine {
         jobs > 0 && (batteryPercent ?? 100) >= minimumBattery
     }
 
-    /// The steps to take, and what Runner will then be responsible for.
+    /// The steps to take, and what Trackside will then be responsible for.
     public static func plan(engage: Bool, use: Use?, state: State, lidClosed: Bool = false) -> (steps: [Step], use: Use?) {
         guard engage else {
             switch use {
-            // Only end it if it is still Runner's open-ended session.
+            // Only end it if it is still Trackside's open-ended session.
             case .ownSession: return (state.active && state.remaining == 0 ? [.endSession] : [], nil)
             case .changedYourSession: return (state.active && state.closedDisplay ? [.disableClosedDisplay] : [], nil)
             case .yourSessionCovers, nil: return ([], nil)
             }
         }
         guard state.active else {
-            // If you ended Runner's own session, that was deliberate: leave it.
-            // If yours ended while jobs still run, take over with Runner's own.
+            // If you ended Trackside's own session, that was deliberate: leave it.
+            // If yours ended while jobs still run, take over with Trackside's own.
             return use == .ownSession ? ([], use) : ([.startSession, .enableClosedDisplay], .ownSession)
         }
-        // Still Runner's own, unless you have replaced it with one of yours.
+        // Still Trackside's own, unless you have replaced it with one of yours.
         if use == .ownSession && state.remaining == 0 { return ([], use) }
 
         let extend: [Step] = state.endsSoon(lidClosed: lidClosed) ? [.extendSession(displaySleepAllowed: state.displaySleepAllowed)] : []
@@ -119,7 +119,7 @@ public enum Amphetamine {
         return await tell(steps.map(\.command).joined(separator: "\n")) != nil
     }
 
-    /// Undoes what Runner did. Your own session keeps running.
+    /// Undoes what Trackside did. Your own session keeps running.
     public static func release(_ use: Use) async -> Bool {
         guard let state = await state() else { return false }
         return await perform(plan(engage: false, use: use, state: state).steps)
