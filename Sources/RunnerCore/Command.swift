@@ -34,6 +34,7 @@ public enum Command {
     }
 
     private final class Buffer: @unchecked Sendable { var data = Data() }
+    private struct Running: @unchecked Sendable { let process: Process }
 
     private static func runBlocking(
         _ path: String, _ arguments: [String],
@@ -52,8 +53,9 @@ public enum Command {
         process.standardError = err
         try process.run()
 
-        let pid = process.processIdentifier
-        let killer = DispatchWorkItem { kill(pid, SIGKILL) }
+        // Once it has ended, its number may belong to another process.
+        let pid = process.processIdentifier, running = Running(process: process)
+        let killer = DispatchWorkItem { if running.process.isRunning { kill(pid, SIGKILL) } }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
 
         // Drain both pipes at once so a chatty tool can't block on a full one.

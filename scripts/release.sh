@@ -102,6 +102,8 @@ step "Tagging and uploading"
 git diff --quiet -- "$info" || git commit --quiet -m "Release $version" -- "$info"
 trap - EXIT
 git tag -a "$tag" -m "Trackside $version"
-git push --quiet --atomic origin main "$tag"
-gh release create "$tag" --draft --verify-tag --title "Trackside $version" --notes "$notes" "$dmg" "$out/appcast.xml"
+git push --quiet --atomic origin main "$tag" ||
+    fail "$tag exists only on this Mac. Undo it with: git tag -d $tag && git reset --hard origin/main"
+gh release create "$tag" --draft --verify-tag --title "Trackside $version" --notes "$notes" "$dmg" "$out/appcast.xml" ||
+    fail "$tag is on GitHub without its files. Create a draft release for it there, and add $dmg and $out/appcast.xml"
 echo "Try the DMG from the draft, then press Publish. That also offers the update to everyone."

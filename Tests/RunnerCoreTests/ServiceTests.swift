@@ -127,6 +127,20 @@ private final class FakeMac: Sendable {
         #expect(await (try FakeMac()).service().startsAtLogin() == false)
     }
 
+    @Test func asksRatherThanGuessesWhenLaunchdDoesNotAnswer() async throws {
+        let mac = try FakeMac(plists: ["gitlab-runner": "gitlab-runner"])
+        let service = LaunchdService(plists: [mac.plist("gitlab-runner")], policy: { nil }, hasFormula: nil) { tool, _, _ in
+            throw Command.NotFound(tool: tool)
+        }
+        #expect(await service.startsAtLogin())
+    }
+
+    @Test func endsACommandThatHangs() async throws {
+        let start = Date.now
+        let output = try await Command.run("sleep", ["20"], timeout: 0.3)
+        #expect(!output.succeeded && Date.now.timeIntervalSince(start) < 10)
+    }
+
     @Test(arguments: names.prefix(2)) func homebrewSetsUpTheFirstService(_ name: String) async throws {
         let mac = try FakeMac()
         mac.state.withLock { $0.brewMakes = mac.plist(name) }

@@ -166,7 +166,9 @@ public final class LaunchdService: ServiceControl {
 
     public func startsAtLogin() async -> Bool {
         let installed = plists.filter(Self.exists)
-        guard !installed.isEmpty, let output = try? await launchctl("print-disabled", domain) else { return false }
+        guard !installed.isEmpty else { return false }
+        // Without an answer, assume it does: then you are asked before anything changes.
+        guard let output = try? await launchctl("print-disabled", domain) else { return true }
         let disabled = Self.disabled(in: output.stdout)
         return installed.contains { !disabled.contains(Self.label($0)) }
     }
