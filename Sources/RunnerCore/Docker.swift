@@ -24,10 +24,17 @@ public struct Usage: Equatable, Sendable {
 public enum Docker {
     static let labelPrefix = "com.gitlab.gitlab-runner."
 
+    /// Each label by itself. In Docker's own list of all labels, a branch name with a comma could pass for another one.
+    static let format: String = {
+        func label(_ name: String) -> String { "{{json (.Label \"\(labelPrefix)\(name)\")}}" }
+        return "{\"id\":{{json .ID}},\"created\":{{json .CreatedAt}},"
+            + "\"job\":\(label("job.id")),\"url\":\(label("job.url")),\"ref\":\(label("job.ref"))}"
+    }()
+
     /// Returns nil when Docker can't be reached.
     public static func jobContainers() async -> [JobContainer]? {
         guard let output = try? await Command.run("docker", [
-            "ps", "--no-trunc", "--format", "json", "--filter", "label=\(labelPrefix)managed=true",
+            "ps", "--no-trunc", "--format", format, "--filter", "label=\(labelPrefix)managed=true",
         ], timeout: 8), output.succeeded else { return nil }
         return parseContainers(output.stdout)
     }
@@ -61,7 +68,7 @@ public enum Docker {
         return fields.count == 2 && fields[0] > 0 && fields[1] > 0 ? Capacity(cores: fields[0], memory: fields[1]) : nil
     }
 
-    struct PSRow: Decodable { let ID: String; let Labels: String; let CreatedAt: String }
+    struct PSRow: Decodable { let id, created, job, url, ref: String }
     struct StatsRow: Decodable { let ID: String; let CPUPerc: String; let MemUsage: String }
 
     static func rows<T: Decodable>(_ text: String, as: T.Type) -> [T] {
@@ -71,27 +78,10 @@ public enum Docker {
 
     static func parseContainers(_ text: String) -> [JobContainer] {
         rows(text, as: PSRow.self).compactMap { row in
-            let labels = parseLabels(row.Labels)
-            guard let id = labels["job.id"].flatMap(Int.init),
-                  let url = labels["job.url"].flatMap(URL.init(string:)) else { return nil }
-            return JobContainer(id: row.ID, job: RunningJob(
-                id: id, url: url, startedAt: parseCreated(row.CreatedAt) ?? .now, ref: labels["job.ref"]))
+            guard let id = Int(row.job), let url = URL(string: row.url) else { return nil }
+            return JobContainer(id: row.id, job: RunningJob(
+                id: id, url: url, startedAt: parseCreated(row.created) ?? .now, ref: row.ref.isEmpty ? nil : row.ref))
         }
-    }
-
-    /// Labels arrive as `a=1,b=2`; a piece without `=` continues the previous value.
-    static func parseLabels(_ text: String) -> [String: String] {
-        var labels: [String: String] = [:], current: String?
-        for piece in text.components(separatedBy: ",") {
-            if let equals = piece.firstIndex(of: "=") {
-                let key = String(piece[..<equals])
-                current = key.hasPrefix(labelPrefix) ? String(key.dropFirst(labelPrefix.count)) : nil
-                if let current { labels[current] = String(piece[piece.index(after: equals)...]) }
-            } else if let current {
-                labels[current, default: ""] += "," + piece
-            }
-        }
-        return labels
     }
 
     /// `2026-11-29 16:27:21 +0100 CET`

@@ -1,7 +1,8 @@
 import Foundation
 
 /// Runs command-line tools. Apps opened from the Dock get a minimal PATH, so
-/// tools are looked up in the usual Homebrew and Docker locations.
+/// tools are looked up in the usual Homebrew and Docker locations. macOS's own come first there,
+/// because other programs can write to Homebrew's folder.
 public enum Command {
     public struct Output: Sendable {
         public let status: Int32
@@ -12,22 +13,22 @@ public enum Command {
 
     public struct NotFound: Error { public let tool: String }
 
-    static let searchPath = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    private static let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"], added = ["/opt/homebrew/bin", "/usr/local/bin"]
 
     public static func path(of tool: String) -> String? {
-        searchPath.map { "\($0)/\(tool)" }.first(where: FileManager.default.isExecutableFile(atPath:))
+        (system + added).map { "\($0)/\(tool)" }.first(where: FileManager.default.isExecutableFile(atPath:))
     }
 
     public static func run(
         _ tool: String, _ arguments: [String],
-        environment: [String: String] = [:], timeout: TimeInterval = 15
+        environment: [String: String] = [:], without secrets: [String] = [], timeout: TimeInterval = 15
     ) async throws -> Output {
         guard let path = path(of: tool) else { throw NotFound(tool: tool) }
 
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(with: Result {
-                    try runBlocking(path, arguments, environment: environment, timeout: timeout)
+                    try runBlocking(path, arguments, environment: environment, without: secrets, timeout: timeout)
                 })
             }
         }
@@ -38,14 +39,15 @@ public enum Command {
 
     private static func runBlocking(
         _ path: String, _ arguments: [String],
-        environment: [String: String], timeout: TimeInterval
+        environment: [String: String], without secrets: [String], timeout: TimeInterval
     ) throws -> Output {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         process.environment = ProcessInfo.processInfo.environment
-            .merging(["PATH": searchPath.joined(separator: ":")]) { $1 }
+            .filter { !secrets.contains($0.key) }
+            .merging(["PATH": (added + system).joined(separator: ":")]) { $1 }
             .merging(environment) { $1 }
         process.standardInput = FileHandle.nullDevice
         let out = Pipe(), err = Pipe()

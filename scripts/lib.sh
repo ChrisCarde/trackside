@@ -2,17 +2,17 @@
 # Shared by build-app.sh and release.sh, which run it from the top of the repository.
 
 app=build/Trackside.app
-sparkle=.build/artifacts/sparkle/Sparkle/bin
-# The update key's name in the keychain.
-update_key=trackside
+# Where Swift builds. A release starts with an empty one.
+scratch="${scratch:-.build}"
+sparkle="$scratch/artifacts/sparkle/Sparkle/bin"
 
 plist_get() { plutil -extract "$1" raw -o - "$2"; }
 
 # Puts together build/Trackside.app, not signed yet.
 bundle_app() {
-    swift build -c release --product Trackside
+    swift build --scratch-path "$scratch" -c release --product Trackside
     local products contents="$app/Contents" iconset=build/Trackside.iconset
-    products="$(swift build -c release --show-bin-path)"
+    products="$(swift build --scratch-path "$scratch" -c release --show-bin-path)"
 
     rm -rf "$app" "$iconset"
     mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks" "$iconset"

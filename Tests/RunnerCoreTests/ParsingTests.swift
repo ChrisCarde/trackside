@@ -65,11 +65,13 @@ import Testing
     @Test func launchctlState() {
         #expect(LaunchdService.parse("x = {\n\tstate = running\n\tpid = 1366\n\t\tpid = 5\n}") == .running(pid: 1366))
         #expect(LaunchdService.parse("x = {\n\tstate = spawn scheduled\n}") == .waiting)
+        #expect(LaunchdService.parse("x = {\n\tstate = running\n\t\tpid = 5\n}") == .unknown)
+        #expect(LaunchdService.parse("something new") == .unknown)
     }
 
     private func container(_ id: String, job: Int, created: String) -> String {
-        let p = "com.gitlab.gitlab-runner."
-        return #"{"ID":"\#(id)","CreatedAt":"\#(created)","Labels":"\#(p)job.id=\#(job),\#(p)job.ref=a,b,other=x,\#(p)job.url=https://h/g/p/-/jobs/\#(job)"}"#
+        // A branch may be called this; it must not pass for another label.
+        #"{"id":"\#(id)","created":"\#(created)","job":"\#(job)","url":"https://h/g/p/-/jobs/\#(job)","ref":"a,com.gitlab.gitlab-runner.job.id=none"}"#
     }
 
     @Test func usageAddsUpEveryContainerOfAJob() {
@@ -79,7 +81,9 @@ import Testing
             container("ccc", job: 2, created: "2026-11-29 16:27:21 +0100 CET"),
         ].joined(separator: "\n"))
         #expect(containers.count == 3)
-        #expect(containers[0].job.ref == "a,b")
+        #expect(containers[0].job.ref == "a,com.gitlab.gitlab-runner.job.id=none")
+        #expect(Docker.parseContainers(#"{"id":"x","created":"","job":"","url":"","ref":""}"#).isEmpty)
+        #expect(Docker.format.contains(#""job":{{json (.Label "com.gitlab.gitlab-runner.job.id")}}"#))
 
         let jobs = Docker.jobs(in: containers)
         #expect(jobs.map(\.id) == [1, 2])
@@ -126,6 +130,22 @@ import Testing
         #expect(history.jobs.count == 500)
         #expect(history.recent.count == 50)
         #expect(JobHistory(file: file).jobs.first?.id == 510)
+    }
+
+    @Test func absurdDurationsAreCutShort() throws {
+        let month = 31.0 * 86_400
+        func job(_ duration: Double) -> FinishedJob {
+            FinishedJob(id: 1, url: URL(string: "https://h/g/p/-/jobs/1")!, name: "x", ref: nil, projectPath: "g/p",
+                        status: "success", duration: duration, finishedAt: .now)
+        }
+        #expect([1e300, .infinity, .nan, -5, 60].map { job($0).duration } == [month, 0, 0, 0, 60])
+        // Also in a history that was saved before.
+        let saved = String(decoding: try JSONEncoder().encode(job(60)), as: UTF8.self).replacing("\"duration\":60", with: "\"duration\":1e300")
+        #expect(saved.contains("1e300"))
+        #expect(try JSONDecoder().decode(FinishedJob.self, from: Data(saved.utf8)).duration == month)
+        let now = Date.now
+        let listed = JobList.parse("url=https://h/g/p/-/jobs/7 duration=99999999999999999999999h", now: now)
+        #expect(listed.first.map { now.timeIntervalSince($0.startedAt) <= month + 1 } == true)
     }
 
     @Test func hints() {

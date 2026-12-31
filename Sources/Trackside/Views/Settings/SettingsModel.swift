@@ -30,7 +30,6 @@ final class SettingsModel {
 
     /// While the window is open: notices changes made elsewhere.
     func follow() async {
-        await saver.startOver()
         capacity = Demo.current == nil ? await Docker.capacity() : Docker.Capacity(cores: 18, memory: 94 * 1_073_741_824)
         while !Task.isCancelled {
             reload()

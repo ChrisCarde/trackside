@@ -8,7 +8,7 @@ public struct FinishedJob: Codable, Equatable, Sendable, Identifiable {
     public var projectPath: String
     /// GitLab's status, or nil if it couldn't be looked up.
     public var status: String?
-    public var duration: TimeInterval
+    public private(set) var duration: TimeInterval
     public var finishedAt: Date
 
     public init(id: Int, url: URL, name: String, ref: String?, projectPath: String,
@@ -19,9 +19,26 @@ public struct FinishedJob: Codable, Equatable, Sendable, Identifiable {
         self.ref = ref
         self.projectPath = projectPath
         self.status = status
-        self.duration = duration
+        self.duration = duration.plausible
         self.finishedAt = finishedAt
     }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(Int.self, forKey: .id), url: try values.decode(URL.self, forKey: .url),
+            name: try values.decode(String.self, forKey: .name), ref: try values.decodeIfPresent(String.self, forKey: .ref),
+            projectPath: try values.decode(String.self, forKey: .projectPath),
+            status: try values.decodeIfPresent(String.self, forKey: .status),
+            duration: try values.decode(TimeInterval.self, forKey: .duration),
+            finishedAt: try values.decode(Date.self, forKey: .finishedAt))
+    }
+}
+
+extension TimeInterval {
+    /// Durations come from GitLab and GitLab Runner. An absurd one would crash the app when shown,
+    /// and no job runs for more than a month.
+    var plausible: TimeInterval { isFinite ? min(max(self, 0), 31 * 86_400) : 0 }
 }
 
 /// The jobs the app saw finish, newest first. It keeps more than it shows,

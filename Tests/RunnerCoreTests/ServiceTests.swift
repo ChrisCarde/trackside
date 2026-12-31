@@ -46,7 +46,7 @@ private final class FakeMac: Sendable {
                 try write(name, label: name)
                 state.loaded.insert(name)
                 return output(0)
-            case (_, "print"): return state.loaded.contains(label) ? output(0, "x = {\n\tpid = 4242\n}") : output(113)
+            case (_, "print"): return state.loaded.contains(label) ? output(0, "x = {\n\tstate = running\n\tpid = 4242\n}") : output(113)
             case (_, "print-disabled"):
                 return output(0, "\tdisabled services = {\n" + state.disabled.map { "\t\t\"\($0)\" => disabled\n" }.joined()
                     + "\t\t\"com.example\" => enabled\n\t}")
@@ -135,6 +135,34 @@ private final class FakeMac: Sendable {
         #expect(await service.startsAtLogin())
     }
 
+    /// Taking no answer for "off" would unload the runner under its jobs.
+    @Test(arguments: [nil, (1, ""), (9, ""), (0, "x = {\n}"), (0, "x = {\n\tstate = running\n}"), (0, "x = {\n\tpid = ?\n}")] as [(Int32, String)?])
+    func leavesTheRunnerAloneWithoutAClearAnswer(_ answer: (Int32, String)?) async throws {
+        let mac = try FakeMac(plists: ["gitlab-runner": "gitlab-runner"]), calls = Mutex<[String]>([])
+        let service = LaunchdService(plists: [mac.plist("gitlab-runner")], policy: { .whileOpen }, hasFormula: nil) { tool, arguments, _ in
+            calls.withLock { $0.append(arguments[0]) }
+            guard let answer else { throw Command.NotFound(tool: tool) }
+            return .init(status: answer.0, stdout: answer.1, stderr: "")
+        }
+        #expect(await service.state() == .unknown)
+        await #expect(throws: ServiceError.self) { try await RunnerController(service: service).turnOff() }
+        #expect(Set(calls.withLock { $0 }) == ["print"])
+    }
+
+    @Test func macOSToolsComeFromMacOS() {
+        for tool in ["launchctl", "osascript", "ps", "pmset"] {
+            let path = Command.path(of: tool) ?? ""
+            #expect(["/bin/", "/usr/bin/"].contains { path.hasPrefix($0) }, "\(tool): \(path)")
+        }
+    }
+
+    @Test func keepsTokensFromACommand() async throws {
+        setenv("TRACKSIDE_TEST_TOKEN", "secret", 1)
+        defer { unsetenv("TRACKSIDE_TEST_TOKEN") }
+        #expect(try await Command.run("env", []).stdout.contains("TRACKSIDE_TEST_TOKEN=secret"))
+        #expect(try await !Command.run("env", [], without: ["TRACKSIDE_TEST_TOKEN"]).stdout.contains("TRACKSIDE_TEST_TOKEN"))
+    }
+
     @Test func endsACommandThatHangs() async throws {
         let start = Date.now
         let output = try await Command.run("sleep", ["20"], timeout: 0.3)
@@ -163,7 +191,7 @@ private final class FakeMac: Sendable {
     @Test func signalsOnlyGoToOneProcess() {
         #expect(LaunchdService.parse("x = {\n\tpid = 77\n}") == .running(pid: 77))
         for pid in ["0", "1", "-1", "-77", "99999999999", "x"] {
-            #expect(LaunchdService.parse("x = {\n\tpid = \(pid)\n}") == .waiting)
+            #expect(LaunchdService.parse("x = {\n\tpid = \(pid)\n}") == .unknown)
         }
     }
 
@@ -195,11 +223,30 @@ private final class FakeMac: Sendable {
         let url = URL.temporaryDirectory.appending(path: "trackside-\(UUID().uuidString).toml")
         defer { for file in [url, ConfigSaver.backupURL(for: url)] { try? FileManager.default.removeItem(at: file) } }
         try Data(text.utf8).write(to: url)
-        try await ConfigSaver(url: url) { _ in nil }.edit { $0.set(.global("listen_address"), to: .string(Setup.jobListAddress)) }
+        try await ConfigSaver(url: url) { _ in nil }.edit { $0.set(.global("listen_address"), to: .string("127.0.0.1:9252")) }
         let new = try String(contentsOf: url, encoding: .utf8), line = "listen_address = \"127.0.0.1:9252\"\n"
         #expect(new.contains(line) && new.replacing(line, with: "") == text)
         #expect(RunnerConfig.parse(new).jobListURL?.absoluteString == "http://127.0.0.1:9252/debug/jobs/list")
         #expect(RunnerConfig.parse(new).runners.count == RunnerConfig.parse(text).runners.count)
+    }
+
+    @Test func jobListAvoidsAPortThatIsTaken() throws {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(descriptor) }
+        var address = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let port = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer in
+                _ = bind(descriptor, pointer, size)
+                listen(descriptor, 1)
+                getsockname(descriptor, pointer, &size)
+            }
+            return UInt16(bigEndian: $0.pointee.sin_port)
+        }
+        try #require(port > 0 && port < 65_500)
+        let found = Setup.jobListAddress(from: port)
+        #expect(found.hasPrefix("127.0.0.1:") && found != "127.0.0.1:\(port)")
     }
 
     @Test func onlyPagesOfYourServersAreOpened() {

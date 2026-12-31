@@ -41,7 +41,7 @@ public enum JobList {
             }
             guard let url = fields["url"].flatMap({ URL(string: String($0)) }),
                   let id = Int(url.lastPathComponent) else { return nil }
-            let duration = fields["duration"].flatMap { goDuration(String($0)) } ?? 0
+            let duration = fields["duration"].flatMap { goDuration(String($0)) }?.plausible ?? 0
             return RunningJob(id: id, url: url, startedAt: now.addingTimeInterval(-duration))
         }
         .sorted { $0.id < $1.id }

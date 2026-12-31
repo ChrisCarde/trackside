@@ -29,7 +29,7 @@ public enum RunnerStatus: Equatable, Sendable {
         case (.finishing, _): self = .finishing(jobs)
         case (.finishingThenOn, _): self = .finishingThenOn(jobs)
         case (.stoppingNow, _): self = .stoppingNow
-        case (.steady, nil): self = .checking
+        case (.steady, nil), (.steady, .unknown): self = .checking
         case (.steady, .stopped): self = .off
         case (.steady, .waiting): self = .problem("The runner keeps stopping", jobs: 0)
         case (.steady, .running):

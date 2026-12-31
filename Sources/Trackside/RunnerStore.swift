@@ -109,8 +109,7 @@ final class RunnerStore {
     }
     /// GitLab Runner starts at login already, so what happens to it is for you to say.
     private(set) var asksPolicy = false
-    /// Servers of jobs that GitLab Runner itself has listed; they can differ from the addresses in its settings.
-    private var listedServers: Set<String> = []
+    /// The GitLab servers in `config.toml`.
     private var servers: Set<String> = []
 
     /// On its way out: finishing jobs, or aborting them.
@@ -240,10 +239,12 @@ final class RunnerStore {
     }
 
     func confirmStopNow(asking: Bool = true) {
-        if asking && !jobs.isEmpty {
+        // Without the job list, there may be jobs that Trackside can't see.
+        if asking && !(jobs.isEmpty && setup.hasJobList) {
             let alert = NSAlert()
+            let jobs = jobs.isEmpty ? "Any running jobs" : jobs.count == 1 ? "1 running job" : "\(jobs.count) running jobs"
             alert.messageText = "Stop now?"
-            alert.informativeText = "\(jobs.count == 1 ? "1 running job" : "\(jobs.count) running jobs") will fail in GitLab."
+            alert.informativeText = "\(jobs) will fail in GitLab."
             alert.addButton(withTitle: "Stop Now").hasDestructiveAction = true
             alert.addButton(withTitle: "Cancel")
             NSApp.activate()
@@ -264,7 +265,7 @@ final class RunnerStore {
         // Waits for setup and for your answer, however long that takes.
         guard let policy, setup.canRun else { startsUntil = .now.addingTimeInterval(20); return }
         guard until > .now, !isQuitting else { startsUntil = nil; return }
-        guard await controller.phase == .steady else { return }
+        guard await controller.phase == .steady, let service else { return }
         if service != .stopped {
             if !hasAdopted { await controller.adopt() }
             hasAdopted = true
@@ -338,7 +339,7 @@ final class RunnerStore {
             demo.setup.hasJobList = true
         } else {
             try await ConfigSaver(url: RunnerConfig.defaultURL).edit {
-                $0.set(.global("listen_address"), to: .string(Setup.jobListAddress))
+                $0.set(.global("listen_address"), to: .string(Setup.jobListAddress()))
             }
             if case .running = service {
                 Task {
@@ -352,14 +353,24 @@ final class RunnerStore {
 
     // MARK: Links
 
-    private func isTrusted(_ link: URL) -> Bool { RunningJob.isTrusted(link, servers: servers.union(listedServers)) }
+    private func isTrusted(_ link: URL) -> Bool { RunningJob.isTrusted(link, servers: servers) }
 
     /// What a click on a job does.
     func open(_ link: URL) -> OpenURLAction.Result {
         if isDemo { return .handled }
         if isTrusted(link) { return .systemAction }
-        errorMessage = "That link doesn't lead to your GitLab server, so Trackside didn't open it."
+        // GitLab can go by another address than the one in config.toml, so that is for you to say.
+        if let host = link.host()?.lowercased(), RunningJob.isTrusted(link, servers: [host]) { Task { ask(host, link) } }
         return .handled
+    }
+
+    private func ask(_ host: String, _ link: URL) {
+        let alert = NSAlert()
+        alert.messageText = "Open \(host)?"
+        alert.informativeText = "This job links to a server that isn't in GitLab Runner's config.toml."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Open")
+        if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(link) }
     }
 
     // MARK: Quitting
@@ -407,7 +418,9 @@ final class RunnerStore {
         runners = config?.runners ?? []
         servers = config?.servers ?? []
         conditions = demo == nil ? conditionsMonitor.current() : Conditions()
-        service = await controller.state()
+        // Without an answer from launchd, what was true a moment ago is the best guess.
+        let state = await controller.state()
+        if state != .unknown { service = state }
 
         if let demo {
             (dockerAvailable, sleepPending) = (demo.dockerUp, demo.sleepPending)
@@ -423,7 +436,6 @@ final class RunnerStore {
             if case .running = service { update(jobs: demo.poll()) } else { update(jobs: [], certain: true) }
         } else if case .running = service {
             let listed = await fetchListedJobs(config?.jobListURL)
-            for job in listed ?? [] { if let host = job.url.host()?.lowercased() { listedServers.insert(host) } }
             await checkDocker(needed: listed == nil)
             update(jobs: listed ?? Docker.jobs(in: containers))
             sleepGuard.keepAwake(jobs: jobs.count, onPower: conditions.batteryPercent == nil)

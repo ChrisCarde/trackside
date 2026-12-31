@@ -95,7 +95,7 @@ struct SetupView: View {
 
     private var jobListRow: some View {
         Row(isDone: setup.hasJobList, title: "Local job list",
-            note: setup.hasJobList ? "On." : "Tells Trackside which jobs are running. Only this Mac can read it.") {
+            note: setup.hasJobList ? "On." : "Tells Trackside which jobs are running. Any program on this Mac can read it.") {
             Button("Turn On") {
                 problem = nil
                 Task { do { try await store.turnOnJobList() } catch { problem = error.localizedDescription } }

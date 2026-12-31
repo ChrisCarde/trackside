@@ -12,7 +12,7 @@ With Reduce Motion on, the runners stand still.
 ## On, off and quitting
 
 - **Turning off** takes no new jobs, finishes the current ones, then stops. "Stop Now" aborts them.
-- **Quitting** does the same, unless you chose to keep GitLab Runner always on. If jobs are running, Trackside asks first.
+- **Quitting** does the same, unless you chose to keep GitLab Runner always on. If jobs are running, Trackside asks first. It sees shell jobs only with the local job list turned on.
 - **After a crash or Force Quit**, a small helper lets the jobs finish, then turns GitLab Runner off.
 
 To have GitLab Runner back after a restart, turn on "Open at login" in Settings, or keep it always on.
@@ -35,7 +35,7 @@ If it's installed, Trackside asks it to keep the Mac awake with the lid closed w
 
 - If no Amphetamine session is running, Trackside starts one and ends it when the jobs are done.
 - If you have a session running, Trackside never ends it. It allows the closed lid during the jobs and then sets that back. If the session would run out during a job, Trackside extends it, so the Mac may stay awake for up to 30 minutes after the last job.
-- Below 20% battery, Trackside lets the Mac sleep.
+- Below 20% battery, Trackside stops doing this, and the Mac sleeps when you close the lid.
 
 macOS asks once whether Trackside may control Amphetamine. A closed MacBook that is working hard in a bag gets hot, so give it some air.
 
@@ -45,4 +45,4 @@ The starting grid has a lane for each runner and a figure for each job it may ru
 
 The tabs below change GitLab Runner's own `config.toml`. It picks up changes within seconds, and jobs already running keep their settings. ⌘Z undoes a change.
 
-Trackside changes only the values you change, and has `gitlab-runner lint` check them before saving. Comments, tokens and everything else stay as they are. Before the first change, it copies the file to `config.toml.bak-trackside`. **That copy also holds your runners' tokens.**
+Trackside changes only the values you change, and has `gitlab-runner lint` check them before saving, which needs GitLab Runner 19.4 or later. Comments, tokens and everything else stay as they are. Before its very first change, it copies the file to `config.toml.bak-trackside`, and leaves that copy alone afterwards. **The copy also holds your runners' tokens.**

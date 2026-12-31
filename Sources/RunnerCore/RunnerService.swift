@@ -6,6 +6,8 @@ public enum ServiceState: Equatable, Sendable {
     /// Loaded, but launchd has no live process for it (restarting or crashing).
     case waiting
     case stopped
+    /// launchd didn't say.
+    case unknown
 }
 
 /// What the stop sequence needs from launchd; tests substitute a fake.
@@ -97,20 +99,28 @@ public final class LaunchdService: ServiceControl {
         // Only while the known one is off can it be another one.
         let known = current.withLock { $0 }
         for plist in [known] + plists.filter({ $0 != known }) {
-            guard let output = try? await launchctl("print", target(plist)), output.succeeded else { continue }
+            guard let output = try? await launchctl("print", target(plist)) else { return .unknown }
+            if output.status == Self.notFound { continue }
+            guard output.succeeded else { return .unknown }
             current.withLock { $0 = plist }
             return Self.parse(output.stdout)
         }
         return .stopped
     }
 
+    /// What `launchctl print` exits with for a service that isn't loaded.
+    static let notFound: Int32 = 113
+
     static func parse(_ text: String) -> ServiceState {
         // Top-level keys are indented by exactly one tab; nested ones by more.
         for line in text.split(separator: "\n") where line.hasPrefix("\tpid = ") {
             // This number gets signals: 0 and below would mean many processes, and 1 is launchd itself.
             if let pid = Int32(line.dropFirst("\tpid = ".count)), pid > 1 { return .running(pid: pid) }
+            return .unknown
         }
-        return .waiting
+        // It has no process only if launchd says so. Unloading one that is running would kill its jobs.
+        let state = text.split(separator: "\n").first { $0.hasPrefix("\tstate = ") }?.dropFirst("\tstate = ".count)
+        return state == nil || state == "running" ? .unknown : .waiting
     }
 
     public func send(_ signal: Int32, to pid: Int32) -> Bool { kill(pid, signal) == 0 }
@@ -133,7 +143,7 @@ public final class LaunchdService: ServiceControl {
         // launchd refuses to load a disabled service.
         try await launchctl("enable", target(plist))
         let output = try await launchctl("bootstrap", domain, plist.path)
-        if !output.succeeded, await state() == .stopped {
+        if !output.succeeded, [.stopped, .unknown].contains(await state()) {
             throw ServiceError("macOS couldn't start GitLab Runner (launchctl error \(output.status)).")
         }
         await applyPolicy()
@@ -255,14 +265,30 @@ public actor RunnerController {
         phase = wanted
         defer { phase = .steady; pid = nil }
 
-        if case .running(let pid) = await service.state() {
+        switch await clearState() {
+        case .running(let pid):
             self.pid = pid
             let exit = service.exit(of: pid)
             if phase == .stoppingNow { signalStopNow(pid) }
             else if service.send(SIGQUIT, to: pid) == false { /* already gone; `exit` finishes */ }
             for await _ in exit {}
+            // The number may soon belong to another process.
+            self.pid = nil
+        case .waiting, .stopped: break
+        case .unknown:
+            throw ServiceError("macOS didn't say whether GitLab Runner has jobs, so Trackside left it on.")
         }
         if phase == .finishingThenOn { await service.kick() } else { try await service.unload() }
+    }
+
+    /// Asks again before giving up on an answer.
+    private func clearState() async -> ServiceState {
+        for _ in 0..<4 {
+            let state = await service.state()
+            if state != .unknown { return state }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return .unknown
     }
 
     /// Aborts running jobs. The runner still gets a moment to report them.

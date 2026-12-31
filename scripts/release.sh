@@ -4,6 +4,7 @@
 #   scripts/release.sh 0.2.0 --dry-run   changes nothing in git or on GitHub
 set -euo pipefail
 cd "$(dirname "$0")/.."
+scratch=build/scratch
 source scripts/lib.sh
 
 version="${1:-}" dry_run="${2:-}"
@@ -41,8 +42,10 @@ identities="$(security find-identity -v -p codesigning | grep "${SIGN_IDENTITY:-
 [[ "$(wc -l <<<"$identities")" -eq 1 ]] || fail "several certificates match; set SIGN_IDENTITY to the fingerprint of one"
 xcrun notarytool history --keychain-profile "$notary_profile" >/dev/null 2>&1 ||
     fail "notarization isn't set up; see docs/RELEASING.md"
-swift package resolve
-[[ "$("$sparkle/generate_keys" --account "$update_key" -p)" == "$(plist_get SUPublicEDKey "$info")" ]] ||
+# macOS asks for this one each time, so that no other program can use it unnoticed.
+echo "macOS asks for the update key now. Choose Allow, not Always Allow."
+update_key="$(security find-generic-password -a trackside -s "Trackside update key" -w)" || fail "no update key; see docs/RELEASING.md"
+[[ "$(printf '%s\n' "$update_key" | swift scripts/public-key.swift)" == "$(plist_get SUPublicEDKey "$info")" ]] ||
     fail "the update key in the keychain doesn't match SUPublicEDKey in $info"
 
 # Until everything is built, a failure puts the version back.
@@ -63,8 +66,11 @@ notarize() {
     }
 }
 
+# Nothing left over from other builds goes into a release.
+rm -rf "$scratch"
+
 step "Testing"
-swift test --quiet
+swift test --scratch-path "$scratch" --quiet
 
 step "Building and signing $version"
 rm -rf "$out"
@@ -88,10 +94,11 @@ spctl --assess --type open --context context:primary-signature "$dmg"
 
 step "Making the update list"
 printf '%s\n' "$notes" >"$out/Trackside.md"
-"$sparkle/generate_appcast" --account "$update_key" --embed-release-notes --maximum-deltas 0 \
+"$sparkle/generate_appcast" --ed-key-file - --embed-release-notes --maximum-deltas 0 \
     --download-url-prefix "https://github.com/ChrisCarde/trackside/releases/download/$tag/" \
-    --link "https://github.com/ChrisCarde/trackside" "$out"
+    --link "https://github.com/ChrisCarde/trackside" "$out" < <(printf '%s\n' "$update_key")
 grep -q "<sparkle:shortVersionString>$version<" "$out/appcast.xml" || fail "the update list lacks $version"
+grep -q 'sparkle:edSignature="' "$out/appcast.xml" || fail "the update isn't signed"
 
 if [[ -n "$dry_run" ]]; then
     step "Dry run: everything is in $out, and nothing was committed or uploaded"

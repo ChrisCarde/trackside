@@ -163,6 +163,49 @@ echo "hi"
         #expect(throws: RunnerSettings.RunnerGone.self) { try new.write(to: &gone, changedFrom: old) }
     }
 
+    /// Old entries have no `id`, so two of them on one server look the same.
+    @Test func keepsTwinsApart() throws {
+        let text = """
+        concurrent = 1
+        [[runners]]
+          url = "https://h"
+          executor = "docker"
+          limit = 1
+          [runners.docker]
+            privileged = false
+        [[runners]]
+          url = "https://h"
+          executor = "docker"
+          limit = 2
+          environment = ["SECRET=x"]
+          [runners.docker]
+            privileged = true
+
+        """
+        let old = RunnerSettings(ConfigFile(text))
+        #expect(Set(old.runners.map(\.id)).count == 2)
+        var new = old
+        new.concurrent = 4
+        var file = ConfigFile(text)
+        try new.write(to: &file, changedFrom: old)
+        #expect(file.text == text.replacing("concurrent = 1", with: "concurrent = 4"))
+
+        new = old
+        new.runners[1].limit = 9
+        file = ConfigFile(text)
+        try new.write(to: &file, changedFrom: old)
+        #expect(file.text == text.replacing("limit = 2", with: "limit = 9"))
+
+        // Once their order may have changed, nothing says which is which.
+        let start = text.range(of: "[[runners]]")!.lowerBound, second = text.range(of: "[[runners]]", options: .backwards)!.lowerBound
+        let swapped = String(text[..<start] + text[second...] + text[start..<second]), one = String(text[..<start] + text[second...])
+        new.runners[0].limit = 5
+        for changed in [swapped, one] {
+            var file = ConfigFile(changed)
+            #expect(throws: (any Error).self) { try new.write(to: &file, changedFrom: old) }
+        }
+    }
+
     @Test func dockerSizes() {
         let gigabyte = 1_073_741_824.0
         #expect(RunnerSettings.bytes("8g") == 8 * gigabyte)
@@ -236,6 +279,39 @@ echo "hi"
         #expect(try read(ConfigSaver.backupURL(for: url)) == sample)
         #expect(try mode(url) == 0o600 && mode(ConfigSaver.backupURL(for: url)) == 0o600)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["config.toml", "config.toml.bak-trackside"])
+
+        // Another time, the copy still is the file from before Trackside.
+        var newest = newer
+        newest.concurrent = 7
+        try await ConfigSaver(url: url) { _ in nil }.save(newest, changedFrom: newer)
+        #expect(try read(ConfigSaver.backupURL(for: url)) == sample)
+    }
+
+    @Test func keepsTokensOutOfALinkedFolder() async throws {
+        let target = try temporaryFile(), shared = target.deletingLastPathComponent(), files = FileManager.default
+        let folder = shared.deletingLastPathComponent().appending(path: "runner-tests-link-\(UUID().uuidString)")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { for url in [shared, folder] { try? files.removeItem(at: url) } }
+        let link = folder.appending(path: "config.toml")
+        try files.createSymbolicLink(at: link, withDestinationURL: target)
+        // Left behind by a save that was cut short, and one that may still be under way.
+        for (name, age) in [("old", -7200.0), ("new", -5)] {
+            let draft = shared.appending(path: ".config.toml.trackside-\(name)")
+            try Data("token".utf8).write(to: draft)
+            try files.setAttributes([.modificationDate: Date.now.addingTimeInterval(age)], ofItemAtPath: draft.path)
+        }
+        try await ConfigSaver(url: link) { _ in nil }.edit { $0.set(.global("concurrent"), to: .integer(3)) }
+        #expect(try read(target).contains("concurrent = 3") && files.destinationOfSymbolicLink(atPath: link.path) == target.path)
+        #expect(try files.contentsOfDirectory(atPath: shared.path).sorted() == [".config.toml.trackside-new", "config.toml"])
+        #expect(try read(ConfigSaver.backupURL(for: link)) == sample)
+    }
+
+    @Test func savesNothingThatWasNotChecked() {
+        #expect(ConfigSaver.isAboutTheFile("FATAL: decoding config: decoding configuration file: toml: line 1: x"))
+        #expect(ConfigSaver.isAboutTheFile("FATAL: 1 unknown key(s) found in x:\n  unknown key: y"))
+        for text in ["FATAL: Command lint not found.", "", "FATAL: decoding config: decoding configuration file: open x: permission denied"] {
+            #expect(!ConfigSaver.isAboutTheFile(text))
+        }
     }
 
     @Test func refusesWhatGitLabRunnerRefuses() async throws {

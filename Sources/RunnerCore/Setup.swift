@@ -25,8 +25,24 @@ public enum Homebrew {
 public struct Setup: Equatable, Sendable {
     public enum GLab: Equatable, Sendable { case missing, signedOut, ready }
 
-    /// What Trackside adds to `config.toml`: only programs on this Mac can read the list.
-    public static let jobListAddress = "127.0.0.1:9252"
+    /// What Trackside adds to `config.toml`: programs on this Mac can read the list, others can't.
+    /// GitLab Runner doesn't start if its port is taken, so this looks for a free one.
+    public static func jobListAddress(from port: UInt16 = 9252) -> String {
+        "127.0.0.1:\((port..<port + 20).first(where: isFree) ?? port)"
+    }
+
+    private static func isFree(_ port: UInt16) -> Bool {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        } == 0
+    }
 
     public var hasHomebrew: Bool
     public var hasRunner: Bool
@@ -58,7 +74,7 @@ public struct Setup: Equatable, Sendable {
     public static func glab(host: String?) async -> GLab {
         guard Command.path(of: "glab") != nil else { return .missing }
         guard let host else { return .signedOut }
-        let output = try? await Command.run("glab", ["auth", "status", "--hostname", host], environment: ["NO_COLOR": "1"])
+        let output = try? await Command.run("glab", ["auth", "status", "--hostname", host], environment: ["NO_COLOR": "1"], without: GitLabClient.tokenVariables)
         return output?.succeeded == true ? .ready : .signedOut
     }
 }

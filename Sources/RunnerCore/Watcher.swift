@@ -39,7 +39,12 @@ public struct Watcher: Sendable {
         if await service.state() == .stopped { return .alreadyOff }
 
         let controller = RunnerController(service: service)
-        let off = Task { try? await controller.turnOff() }
+        let off = Task {
+            // Nobody is left to try again.
+            for _ in 0..<10 {
+                do { return try await controller.turnOff() } catch { try? await Task.sleep(for: interval) }
+            }
+        }
         let lookout = Task {
             while true {
                 try? await Task.sleep(for: interval)

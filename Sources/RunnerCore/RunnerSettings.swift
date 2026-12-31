@@ -17,6 +17,8 @@ public struct RunnerSettings: Equatable, Sendable {
         public internal(set) var url = ""
         public internal(set) var name = ""
         public internal(set) var executor = ""
+        /// Counts runners with the same address and number, such as old entries without an `id`.
+        public internal(set) var twin = 0
         /// 0 is no limit.
         public var limit = 0
         /// How many jobs it may ask GitLab for at the same time.
@@ -29,7 +31,7 @@ public struct RunnerSettings: Equatable, Sendable {
         public var docker: Docker?
 
         public static let defaultOutputLimit = 4096
-        public var id: String { "\(url)#\(runnerID)" }
+        public var id: String { twin == 0 ? "\(url)#\(runnerID)" : "\(url)#\(runnerID)/\(twin)" }
         public var label: String { docker != nil ? "Docker" : executor == "shell" ? "macOS shell" : executor }
     }
 
@@ -68,7 +70,7 @@ public struct RunnerSettings: Equatable, Sendable {
             runner.environment = strings(.runner(index, "environment"))
             if runner.executor.hasPrefix("docker") {
                 var docker = Runner.Docker()
-                docker.cpus = Double(string(.runner(index, "docker.cpus"))).flatMap { $0 > 0 ? $0 : nil }
+                docker.cpus = Double(string(.runner(index, "docker.cpus"))).flatMap { $0 > 0 ? min($0, 1024) : nil }
                 docker.memory = Self.bytes(string(.runner(index, "docker.memory")))
                 docker.image = string(.runner(index, "docker.image"))
                 docker.pullPolicy = strings(.runner(index, "docker.pull_policy"))
@@ -77,6 +79,13 @@ public struct RunnerSettings: Equatable, Sendable {
             }
             return runner
         }
+        for index in runners.indices {
+            runners[index].twin = runners[..<index].count { $0.url == runners[index].url && $0.runnerID == runners[index].runnerID }
+        }
+    }
+
+    public struct RunnerUnclear: LocalizedError {
+        public let errorDescription: String? = "config.toml has several runners with the same id, and it was changed by something else just now. Try again."
     }
 
     public struct RunnerGone: LocalizedError {
@@ -87,10 +96,14 @@ public struct RunnerSettings: Equatable, Sendable {
     public func write(to file: inout ConfigFile, changedFrom old: RunnerSettings) throws {
         if concurrent != old.concurrent { file.set(.global("concurrent"), to: .integer(concurrent)) }
         if checkInterval != old.checkInterval { file.set(.global("check_interval"), to: .integer(checkInterval)) }
-        let places = RunnerSettings(file).runners.map(\.id)
+        let present = RunnerSettings(file).runners
         for runner in runners {
             guard let before = old.runners.first(where: { $0.id == runner.id }), before != runner else { continue }
-            guard let index = places.firstIndex(of: runner.id) else { throw RunnerGone() }
+            guard let index = present.firstIndex(where: { $0.id == runner.id }) else { throw RunnerGone() }
+            // Only their order tells twins apart, so one runner's settings must not end up in another.
+            if (present + old.runners).contains(where: { $0.id != runner.id && $0.url == runner.url && $0.runnerID == runner.runnerID }) {
+                guard present.map(\.id) == old.runners.map(\.id), present[index] == before else { throw RunnerUnclear() }
+            }
             func set(_ name: String, _ value: ConfigFile.Value, if changed: Bool) {
                 if changed { file.set(.runner(index, name), to: value) }
             }
@@ -116,7 +129,7 @@ public struct RunnerSettings: Equatable, Sendable {
         let units: [Character: Double] = ["b": 1, "k": 1024, "m": 1_048_576, "g": 1_073_741_824, "t": 1_099_511_627_776]
         let unit = text.dropFirst(number.count).trimmingCharacters(in: .whitespaces).first
         guard let value = Double(number), value > 0, let scale = unit.map({ units[$0] }) ?? 1 else { return nil }
-        return value * scale
+        return min(value * scale, 1_125_899_906_842_624)
     }
 
     static func size(_ bytes: Double) -> String {
@@ -184,21 +197,20 @@ public actor ConfigSaver {
     }
 
     private let url: URL
+    private let backup: URL
     private let check: @Sendable (URL) async throws -> String?
-    private var hasBackup = false
 
     /// `check` returns what is wrong with a file, or nil if it is fine.
     public init(url: URL, check: @escaping @Sendable (URL) async throws -> String? = ConfigSaver.lint) {
         self.url = url.resolvingSymlinksInPath()
+        // Not where a link leads: that could be a folder you share, and the copy holds tokens.
+        backup = Self.backupURL(for: url)
         self.check = check
     }
 
     public nonisolated static func backupURL(for url: URL) -> URL {
         url.deletingLastPathComponent().appending(path: url.lastPathComponent + ".bak-trackside")
     }
-
-    /// Copies the file as it is now before the next change.
-    public func startOver() { hasBackup = false }
 
     @discardableResult
     public func save(_ settings: RunnerSettings, changedFrom old: RunnerSettings) async throws -> RunnerSettings {
@@ -211,6 +223,7 @@ public actor ConfigSaver {
         var file = original
         try change(&file)
         guard file != original else { return RunnerSettings(file) }
+        removeLeftovers()
 
         // A private copy next to the original, so it can take its place in one move.
         let draft = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).trackside-\(UUID().uuidString)")
@@ -227,15 +240,21 @@ public actor ConfigSaver {
         guard try ConfigFile(contentsOf: url) == original else {
             throw Refused("config.toml was changed by something else just now. Try again.")
         }
-        if !hasBackup {
-            let backup = Self.backupURL(for: url)
-            try? FileManager.default.removeItem(at: backup)
-            try Self.create(backup, original.bytes, mode: 0o600)
-            hasBackup = true
-        }
+        // The file as it was before Trackside ever changed it. Later changes leave it alone.
+        if !FileManager.default.fileExists(atPath: backup.path) { try Self.create(backup, original.bytes, mode: 0o600) }
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: draft.path)
         guard rename(draft.path, url.path) == 0 else { throw Refused("macOS couldn't save config.toml (error \(errno)).") }
         return RunnerSettings(file)
+    }
+
+    /// Drafts from a save that was cut short; they hold tokens too.
+    private func removeLeftovers() {
+        let folder = url.deletingLastPathComponent(), files = FileManager.default
+        for name in (try? files.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix(".\(url.lastPathComponent).trackside-") {
+            let file = folder.appending(path: name)
+            let changed = (try? files.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+            if let changed, changed < .now.addingTimeInterval(-3600) { try? files.removeItem(at: file) }
+        }
     }
 
     /// Never readable by others, not even for a moment: the file holds tokens.
@@ -244,6 +263,7 @@ public actor ConfigSaver {
         guard descriptor >= 0 else { throw Refused("macOS couldn't save config.toml (error \(errno)).") }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         try handle.write(contentsOf: Data(bytes))
+        try handle.synchronize()
         try handle.close()
     }
 
@@ -252,8 +272,16 @@ public actor ConfigSaver {
         let output: Command.Output
         do { output = try await Command.run("gitlab-runner", ["lint", "--config", file.path]) }
         catch is Command.NotFound { throw Refused("Couldn't find gitlab-runner to check the change, so nothing was changed.") }
-        return output.succeeded ? nil : problem(in: output.stderr + output.stdout, file: file)
+        if output.succeeded { return nil }
+        let text = output.stderr + output.stdout, reason = problem(in: text, file: file)
+        // Anything else, such as an old version without `lint`, means it hasn't been checked.
+        guard isAboutTheFile(text) else {
+            throw Refused("GitLab Runner couldn't check the change, so nothing was saved. Changing settings needs GitLab Runner 19.4 or later. \(reason)")
+        }
+        return reason
     }
+
+    static func isAboutTheFile(_ text: String) -> Bool { text.contains("toml: ") || text.contains("unknown key") }
 
     static func problem(in text: String, file: URL) -> String {
         let plain = text.replacing(/\u{1B}\[[0-9;]*m/, with: "").replacing(file.path, with: "config.toml")

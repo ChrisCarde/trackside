@@ -47,13 +47,16 @@ public enum GitLabClient {
         await get("runners/\(id)", host: host)
     }
 
+    /// `glab` would send these to any server, unlike the logins it keeps itself.
+    static let tokenVariables = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"]
+
     static func encode(_ path: String) -> String {
         path.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~"))) ?? path
     }
 
     private static func get<T: Decodable>(_ path: String, host: String) async -> T? {
         guard let output = try? await Command.run(
-            "glab", ["api", path], environment: ["GITLAB_HOST": host, "NO_COLOR": "1"]),
+            "glab", ["api", path], environment: ["GITLAB_HOST": host, "NO_COLOR": "1"], without: tokenVariables),
             output.succeeded else { return nil }
         return try? JSONDecoder().decode(T.self, from: Data(output.stdout.utf8))
     }
