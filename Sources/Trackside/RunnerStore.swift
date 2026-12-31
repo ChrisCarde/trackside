@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import RunnerCore
+import SwiftUI
 
 /// Everything the interface shows, refreshed by polling local sources.
 @MainActor @Observable
@@ -56,7 +57,7 @@ final class RunnerStore {
     private(set) var hold: HoldReason? {
         didSet {
             guard hold != oldValue else { return }
-            if demo == nil { UserDefaults.standard.set(hold?.rawValue, forKey: "hold") }
+            if demo == nil { HoldReason.saved = hold }
             dockerLaunchedAt = nil
             heldSince = hold == nil ? nil : .now
         }
@@ -69,7 +70,7 @@ final class RunnerStore {
         didSet { UserDefaults.standard.set(amphetamineUse?.rawValue, forKey: Amphetamine.useKey) }
     }
     private var amphetamineBusy = false
-    private var amphetamineCheckedAt = Date.distantPast
+    private var amphetaminePace = Amphetamine.Pace()
     private var sleepPending = false
     /// For trying out the sleep handling without waiting for the Mac to idle.
     private let simulateSleep = ProcessInfo.processInfo.environment["TRACKSIDE_SIMULATE_SLEEP"] == "1"
@@ -98,6 +99,20 @@ final class RunnerStore {
     private var hasRefreshed = false
     private var tasks: [Task<Void, Never>] = []
 
+    /// What this Mac has and lacks. Assumed complete until the first look.
+    private(set) var setup = Setup(hasHomebrew: true, hasRunner: true, isConnected: true, hasJobList: true)
+    var showsSetup = false
+    private var hasOfferedSetup = false
+    /// nil until it is decided; nothing about the background service changes by itself before that.
+    private(set) var policy: RunPolicy? {
+        didSet { if demo == nil { RunPolicy.saved = policy } }
+    }
+    /// GitLab Runner starts at login already, so what happens to it is for you to say.
+    private(set) var asksPolicy = false
+    /// Servers of jobs that GitLab Runner itself has listed; they can differ from the addresses in its settings.
+    private var listedServers: Set<String> = []
+    private var servers: Set<String> = []
+
     /// On its way out: finishing jobs, or aborting them.
     private(set) var isQuitting = false
     private(set) var isAborting = false
@@ -111,6 +126,7 @@ final class RunnerStore {
         if let demo {
             controller = RunnerController(service: demo.service)
             history = Demo.history()
+            policy = demo.policy
             historySeenAt = .now.addingTimeInterval(-3000)
         } else {
             let saved = UserDefaults.standard
@@ -118,7 +134,8 @@ final class RunnerStore {
             history = JobHistory()
             // Failures from before the counter existed are old news.
             historySeenAt = saved.object(forKey: "historySeenAt") as? Date ?? .now
-            hold = saved.string(forKey: "hold").flatMap(HoldReason.init)
+            hold = HoldReason.saved
+            policy = RunPolicy.saved
             heldSince = hold == nil ? nil : .now
             amphetamineUse = saved.string(forKey: Amphetamine.useKey).flatMap(Amphetamine.Use.init)
             saved.set(historySeenAt, forKey: "historySeenAt")
@@ -160,6 +177,7 @@ final class RunnerStore {
         guard tasks.isEmpty else { return }
         if let demo {
             Task { await demo.play(on: self) }
+            if demo.policy == nil { startsUntil = .now.addingTimeInterval(20) }
         } else {
             startsUntil = .now.addingTimeInterval(20)
             Watcher.start()
@@ -195,6 +213,7 @@ final class RunnerStore {
 
     func setOn(_ on: Bool) {
         errorMessage = nil
+        if on && !setup.canRun { showsSetup = true; return }
         startsUntil = nil
         if on { stopQuitting() }
         if hold != nil {
@@ -238,18 +257,112 @@ final class RunnerStore {
 
     // MARK: Opening and quitting
 
-    /// The runner belongs to the app: it is on once the app is open.
+    /// The runner belongs to the app: it is on once the app is open. Unless you keep it always on;
+    /// then it is only off because you turned it off.
     private func startWithTheApp() async {
         guard let until = startsUntil else { return }
+        // Waits for setup and for your answer, however long that takes.
+        guard let policy, setup.canRun else { startsUntil = .now.addingTimeInterval(20); return }
         guard until > .now, !isQuitting else { startsUntil = nil; return }
         guard await controller.phase == .steady else { return }
         if service != .stopped {
             if !hasAdopted { await controller.adopt() }
             hasAdopted = true
-        } else if hold == nil {
+        } else if hold == nil, policy == .whileOpen {
             setOn(true)
         }
     }
+
+    /// GitLab Runner carries on without the app. Not while it is going off because you said so.
+    var runnerOutlivesApp: Bool {
+        guard policy != .whileOpen else { return false }
+        switch status {
+        case .finishing, .stoppingNow: return hold != nil
+        default: return true
+        }
+    }
+
+    /// Stops holding the runner back, as there will be nobody left to let go of it.
+    func letGo() async {
+        guard hold != nil else { return }
+        hold = nil
+        try? await controller.turnOn()
+    }
+
+    // MARK: Setup
+
+    func choose(_ new: RunPolicy) {
+        asksPolicy = false
+        guard new != policy else { return }
+        policy = new
+        Task {
+            if await controller.state() != .stopped { await controller.adopt() }
+            await refresh()
+        }
+    }
+
+    private func checkSetup(_ config: RunnerConfig?) async {
+        var fresh = demo?.setup ?? Setup(config: config)
+        if demo == nil { fresh.glab = setup.glab }
+        if fresh != setup { setup = fresh }
+
+        if policy == nil, !asksPolicy {
+            if await controller.startsAtLogin() { asksPolicy = true } else { choose(.whileOpen) }
+        }
+        guard !hasOfferedSetup else { return }
+        hasOfferedSetup = true
+        // The job list is worth one offer; without the others, nothing works.
+        let isFirstOffer = demo != nil || !UserDefaults.standard.bool(forKey: "hasOfferedJobList")
+        if asksPolicy || !setup.canRun || (!setup.hasJobList && isFirstOffer) { showsSetup = true }
+        if demo == nil { UserDefaults.standard.set(true, forKey: "hasOfferedJobList") }
+    }
+
+    /// Only useful on a Mac that can leave the desk.
+    var recommendsAmphetamine: Bool { demo.map { !$0.setup.hasJobList } ?? (Conditions.hasBattery && !Amphetamine.isInstalled) }
+
+    /// Asks the server, so only while someone is looking.
+    func lookUpGLab() async {
+        guard demo == nil else { return }
+        let glab = await Setup.glab(host: runners.lazy.compactMap(\.host).first)
+        if glab != setup.glab { setup.glab = glab }
+    }
+
+    func installRunner() async throws {
+        if let demo { try await demo.installRunner() } else { try await Homebrew.install("gitlab-runner") }
+        await refresh()
+    }
+
+    /// GitLab Runner reads this setting only when it starts, so it restarts once its jobs are done.
+    func turnOnJobList() async throws {
+        if let demo {
+            demo.setup.hasJobList = true
+        } else {
+            try await ConfigSaver(url: RunnerConfig.defaultURL).edit {
+                $0.set(.global("listen_address"), to: .string(Setup.jobListAddress))
+            }
+            if case .running = service {
+                Task {
+                    do { try await controller.restart() } catch { errorMessage = error.localizedDescription }
+                    await refresh()
+                }
+            }
+        }
+        await refresh()
+    }
+
+    // MARK: Links
+
+    private func isTrusted(_ link: URL) -> Bool { RunningJob.isTrusted(link, servers: servers.union(listedServers)) }
+
+    /// What a click on a job does.
+    func open(_ link: URL) -> OpenURLAction.Result {
+        if isDemo { return .handled }
+        if isTrusted(link) { return .systemAction }
+        errorMessage = "That link doesn't lead to your GitLab server, so Trackside didn't open it."
+        return .handled
+    }
+
+    // MARK: Quitting
 
     /// Takes no new jobs and finishes the current ones, or aborts them.
     func startQuitting(aborting: Bool = false) {
@@ -292,6 +405,7 @@ final class RunnerStore {
 
         let config = demo?.config ?? RunnerConfig.load()
         runners = config?.runners ?? []
+        servers = config?.servers ?? []
         conditions = demo == nil ? conditionsMonitor.current() : Conditions()
         service = await controller.state()
 
@@ -301,13 +415,15 @@ final class RunnerStore {
             if needsDocker { dockerAvailable = await DockerGuard.ping() }
             sleepPending = simulateSleep ? true : await sleepGuard.sleepPending()
         }
-        if !isQuitting { await applyHolds() }
+        await checkSetup(config)
+        if !isQuitting, policy != nil { await applyHolds() }
         await startWithTheApp()
 
         if let demo {
             if case .running = service { update(jobs: demo.poll()) } else { update(jobs: [], certain: true) }
         } else if case .running = service {
             let listed = await fetchListedJobs(config?.jobListURL)
+            for job in listed ?? [] { if let host = job.url.host()?.lowercased() { listedServers.insert(host) } }
             await checkDocker(needed: listed == nil)
             update(jobs: listed ?? Docker.jobs(in: containers))
             sleepGuard.keepAwake(jobs: jobs.count, onPower: conditions.batteryPercent == nil)
@@ -371,16 +487,21 @@ final class RunnerStore {
     /// Keeps the Mac awake with the lid closed while jobs run, through Amphetamine.
     private func updateAmphetamine() async {
         let engage = Amphetamine.wanted(jobs: jobs.count, batteryPercent: conditions.batteryPercent)
-        // Look every 30 s in case your session is about to end, has ended, or has replaced Trackside's.
-        let isDue = engage && Date.now.timeIntervalSince(amphetamineCheckedAt) >= 30
-        guard engage != (amphetamineUse != nil) || isDue, !amphetamineBusy else { return }
-        amphetamineCheckedAt = .now
-        if engage && !Amphetamine.isInstalled { return }
+        // Also looks now and then in case your session is about to end, has ended, or has replaced Trackside's.
+        guard amphetaminePace.isDue(engage: engage, use: amphetamineUse), !amphetamineBusy else { return }
+        guard Amphetamine.isInstalled else {
+            // Deleted meanwhile, and its session went with it.
+            if amphetamineUse != nil { amphetamineUse = nil }
+            amphetaminePace.tried(answered: false)
+            return
+        }
         amphetamineBusy = true
         defer { amphetamineBusy = false }
-        guard let state = await Amphetamine.state() else { return }
+        guard let state = await Amphetamine.state() else { amphetaminePace.tried(answered: false); return }
         let plan = Amphetamine.plan(engage: engage, use: amphetamineUse, state: state, lidClosed: sleepGuard.lidClosed())
-        if await Amphetamine.perform(plan.steps) || !engage { amphetamineUse = plan.use }
+        let isDone = await Amphetamine.perform(plan.steps)
+        amphetaminePace.tried(answered: isDone)
+        if isDone || !engage { amphetamineUse = plan.use }
     }
 
     /// Undoes any Amphetamine change before quitting.
@@ -485,6 +606,7 @@ final class RunnerStore {
 
     private func fetchDetails(_ job: RunningJob) async -> GitLabClient.Job? {
         if let demo { return demo.details(job.id) }
+        guard isTrusted(job.url) else { return nil }
         return await GitLabClient.job(job.id, at: job.url)
     }
 

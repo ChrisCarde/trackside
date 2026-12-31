@@ -17,6 +17,15 @@ final class Quitter {
     func shouldTerminate() -> NSApplication.TerminateReply {
         if isReady { return .terminateNow }
         if isReplyPending { return .terminateLater }
+        // It stays on; only what Trackside is in the middle of needs undoing.
+        if store.runnerOutlivesApp, !store.isQuitting {
+            isReplyPending = true
+            Task {
+                await store.letGo()
+                await quit()
+            }
+            return .terminateLater
+        }
         // No jobs: it takes a second, and logging out can go straight on.
         if store.jobs.isEmpty { return replyLater() }
 

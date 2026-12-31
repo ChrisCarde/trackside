@@ -43,7 +43,7 @@ struct TracksideApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 640, height: 560)
 
-        Settings { SettingsWindow(model: delegate.settings) }
+        Settings { SettingsWindow(model: delegate.settings, store: delegate.store) }
 
         MenuBarExtra(isInserted: $showInMenuBar) {
             MenuBarMenu(store: delegate.store)

@@ -25,6 +25,16 @@ public struct Conditions: Equatable, Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    /// Whether this Mac can run on battery at all.
+    public static var hasBattery: Bool {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return false }
+        return sources.contains {
+            let details = IOPSGetPowerSourceDescription(info, $0)?.takeUnretainedValue() as? [String: Any]
+            return details?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType
+        }
+    }
+
     static func batteryPercent() -> Int? {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String? == kIOPSBatteryPowerValue,

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum ServiceState: Equatable, Sendable {
     case running(pid: Int32)
@@ -16,8 +17,11 @@ public protocol ServiceControl: Sendable {
     func exit(of pid: Int32) -> AsyncStream<Void>
     func load() async throws
     func unload() async throws
-    /// It should only run while the app does, so macOS must not start it at login by itself.
-    func keepFromStartingAtLogin() async
+    /// Starts the process of a loaded service now, if launchd hasn't already.
+    func kick() async
+    /// Has macOS start it at login, or not, as the `RunPolicy` says.
+    func applyPolicy() async
+    func startsAtLogin() async -> Bool
 }
 
 public struct ServiceError: LocalizedError, Equatable {
@@ -25,27 +29,86 @@ public struct ServiceError: LocalizedError, Equatable {
     public init(_ message: String) { errorDescription = message }
 }
 
-/// The Homebrew launchd service.
-public struct LaunchdService: ServiceControl {
-    /// `TRACKSIDE_SERVICE` points the app at another service's plist, for trying it out.
-    private static let plist = ProcessInfo.processInfo.environment["TRACKSIDE_SERVICE"].map(URL.init(fileURLWithPath:))
-        ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/LaunchAgents/sh.brew.gitlab-runner.plist")
-    private var plist: URL { Self.plist }
-    private var domain: String { "gui/\(getuid())" }
-    private var target: String { "\(domain)/\(plist.deletingPathExtension().lastPathComponent)" }
+/// Who keeps GitLab Runner going.
+public enum RunPolicy: String, Sendable {
+    /// It runs while Trackside is open, and only then.
+    case whileOpen
+    /// macOS starts it at login, and it carries on without Trackside.
+    case always
 
-    public init() {}
+    /// nil until it is decided. Never cached: the app and its helper are two processes.
+    public static var saved: RunPolicy? {
+        get { UserDefaults.standard.string(forKey: "runPolicy").flatMap(RunPolicy.init) }
+        set { UserDefaults.standard.set(newValue?.rawValue, forKey: "runPolicy") }
+    }
+}
+
+/// GitLab Runner as a background service of this user, whoever set it up.
+public final class LaunchdService: ServiceControl {
+    typealias Run = @Sendable (_ tool: String, _ arguments: [String], _ timeout: TimeInterval) async throws -> Command.Output
+
+    /// Homebrew, Homebrew before September 2026, and GitLab's own `gitlab-runner install`.
+    static let usual = ["sh.brew.gitlab-runner", "homebrew.mxcl.gitlab-runner", "gitlab-runner"].map {
+        FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/LaunchAgents/\($0).plist")
+    }
+
+    private let plists: [URL]
+    /// The one found last.
+    private let current: Mutex<URL>
+    private let policy: @Sendable () -> RunPolicy?
+    /// nil if Homebrew must not be asked to set up a service.
+    private let hasFormula: (@Sendable () -> Bool)?
+    private let run: Run
+
+    /// `TRACKSIDE_SERVICE` points the app at another service's plist, for trying it out.
+    public convenience init() {
+        let run: Run = { try await Command.run($0, $1, timeout: $2) }
+        if let other = ProcessInfo.processInfo.environment["TRACKSIDE_SERVICE"] {
+            self.init(plists: [URL(fileURLWithPath: other)], policy: { RunPolicy.saved }, hasFormula: nil, run: run)
+        } else {
+            self.init(plists: Self.usual, policy: { RunPolicy.saved }, hasFormula: { Homebrew.has("gitlab-runner") }, run: run)
+        }
+    }
+
+    init(plists: [URL], policy: @escaping @Sendable () -> RunPolicy?, hasFormula: (@Sendable () -> Bool)?, run: @escaping Run) {
+        self.plists = plists
+        self.policy = policy
+        self.hasFormula = hasFormula
+        self.run = run
+        current = Mutex(plists.first(where: Self.exists) ?? plists[0])
+    }
+
+    private static func exists(_ plist: URL) -> Bool { FileManager.default.fileExists(atPath: plist.path) }
+
+    private static func label(_ plist: URL) -> String {
+        struct Job: Decodable { let Label: String }
+        let job = (try? Data(contentsOf: plist)).flatMap { try? PropertyListDecoder().decode(Job.self, from: $0) }
+        return job?.Label ?? plist.deletingPathExtension().lastPathComponent
+    }
+
+    private var domain: String { "gui/\(getuid())" }
+    private func target(_ plist: URL) -> String { "\(domain)/\(Self.label(plist))" }
+    private var target: String { target(current.withLock { $0 }) }
+
+    @discardableResult
+    private func launchctl(_ arguments: String...) async throws -> Command.Output { try await run("launchctl", arguments, 15) }
 
     public func state() async -> ServiceState {
-        guard let output = try? await Command.run("launchctl", ["print", target]), output.succeeded
-        else { return .stopped }
-        return Self.parse(output.stdout)
+        // Only while the known one is off can it be another one.
+        let known = current.withLock { $0 }
+        for plist in [known] + plists.filter({ $0 != known }) {
+            guard let output = try? await launchctl("print", target(plist)), output.succeeded else { continue }
+            current.withLock { $0 = plist }
+            return Self.parse(output.stdout)
+        }
+        return .stopped
     }
 
     static func parse(_ text: String) -> ServiceState {
         // Top-level keys are indented by exactly one tab; nested ones by more.
         for line in text.split(separator: "\n") where line.hasPrefix("\tpid = ") {
-            if let pid = Int32(line.dropFirst("\tpid = ".count)) { return .running(pid: pid) }
+            // This number gets signals: 0 and below would mean many processes, and 1 is launchd itself.
+            if let pid = Int32(line.dropFirst("\tpid = ".count)), pid > 1 { return .running(pid: pid) }
         }
         return .waiting
     }
@@ -64,29 +127,63 @@ public struct LaunchdService: ServiceControl {
     }
 
     public func load() async throws {
-        guard FileManager.default.fileExists(atPath: plist.path()) else {
-            // `brew services stop` removes the plist; brew can recreate it.
-            let brew = try await Command.run("brew", ["services", "start", "gitlab-runner"], timeout: 60)
-            guard brew.succeeded else { throw ServiceError("Homebrew couldn't start GitLab Runner.") }
-            await keepFromStartingAtLogin()
-            return
-        }
-        _ = try await Command.run("launchctl", ["enable", target])
-        let output = try await Command.run("launchctl", ["bootstrap", domain, plist.path()])
+        let known = current.withLock { $0 }
+        guard let plist = ([known] + plists).first(where: Self.exists) else { return try await create() }
+        current.withLock { $0 = plist }
+        // launchd refuses to load a disabled service.
+        try await launchctl("enable", target(plist))
+        let output = try await launchctl("bootstrap", domain, plist.path)
         if !output.succeeded, await state() == .stopped {
             throw ServiceError("macOS couldn't start GitLab Runner (launchctl error \(output.status)).")
         }
-        await keepFromStartingAtLogin()
+        await applyPolicy()
     }
+
+    /// `brew services stop` removes the plist, and a new install has none yet; Homebrew can make one.
+    private func create() async throws {
+        guard let hasFormula else { throw ServiceError("There is no service at \(plists[0].path).") }
+        guard hasFormula() else {
+            throw ServiceError("GitLab Runner isn't set up as a service yet. Run \u{201C}gitlab-runner install\u{201D} in Terminal, then try again.")
+        }
+        guard try await run("brew", ["services", "start", "gitlab-runner"], 60).succeeded else {
+            throw ServiceError("Homebrew couldn't start GitLab Runner.")
+        }
+        // Which name it got depends on Homebrew's version.
+        _ = await state()
+        await applyPolicy()
+    }
+
+    public func kick() async { _ = try? await launchctl("kickstart", target) }
 
     /// A disabled service that is already loaded keeps running, and still restarts after a crash.
-    public func keepFromStartingAtLogin() async {
-        _ = try? await Command.run("launchctl", ["disable", target])
+    public func applyPolicy() async {
+        switch policy() {
+        case .whileOpen?: _ = try? await launchctl("disable", target)
+        case .always?: _ = try? await launchctl("enable", target)
+        case nil: break
+        }
     }
 
+    public func startsAtLogin() async -> Bool {
+        let installed = plists.filter(Self.exists)
+        guard !installed.isEmpty, let output = try? await launchctl("print-disabled", domain) else { return false }
+        let disabled = Self.disabled(in: output.stdout)
+        return installed.contains { !disabled.contains(Self.label($0)) }
+    }
+
+    /// Lines such as `"sh.brew.gitlab-runner" => disabled`; older versions of macOS say `true`.
+    static func disabled(in text: String) -> Set<String> {
+        Set(text.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\"", omittingEmptySubsequences: false)
+            guard parts.count == 3, ["=> disabled", "=> true"].contains(parts[2].trimmingCharacters(in: .whitespaces)) else { return nil }
+            return String(parts[1])
+        })
+    }
+
+    /// Whatever the policy: you turned it off, so it stays off until you turn it on.
     public func unload() async throws {
-        let output = try await Command.run("launchctl", ["bootout", target])
-        await keepFromStartingAtLogin()
+        let output = try await launchctl("bootout", target)
+        try await launchctl("disable", target)
         for _ in 0..<40 {
             if await state() == .stopped { return }
             try await Task.sleep(for: .milliseconds(250))
@@ -122,8 +219,10 @@ public actor RunnerController {
 
     public func state() async -> ServiceState { await service.state() }
 
-    /// Takes over a runner that is already on, without disturbing its jobs.
-    public func adopt() async { await service.keepFromStartingAtLogin() }
+    public func startsAtLogin() async -> Bool { await service.startsAtLogin() }
+
+    /// Takes over a runner that is already on, without disturbing its jobs. Also after the policy has changed.
+    public func adopt() async { await service.applyPolicy() }
 
     public func turnOn() async throws {
         switch phase {
@@ -141,7 +240,17 @@ public actor RunnerController {
     public func turnOff() async throws {
         if phase == .finishingThenOn { phase = .finishing; return }
         guard phase == .steady else { return }
-        phase = .finishing
+        try await finish(as: .finishing)
+    }
+
+    /// Finishes the jobs and starts again, for settings the runner only reads when it starts.
+    public func restart() async throws {
+        guard phase == .steady else { return }
+        try await finish(as: .finishingThenOn)
+    }
+
+    private func finish(as wanted: Phase) async throws {
+        phase = wanted
         defer { phase = .steady; pid = nil }
 
         if case .running(let pid) = await service.state() {
@@ -151,7 +260,7 @@ public actor RunnerController {
             else if service.send(SIGQUIT, to: pid) == false { /* already gone; `exit` finishes */ }
             for await _ in exit {}
         }
-        if phase != .finishingThenOn { try await service.unload() }
+        if phase == .finishingThenOn { await service.kick() } else { try await service.unload() }
     }
 
     /// Aborts running jobs. The runner still gets a moment to report them.

@@ -19,6 +19,8 @@ public struct RunnerConfig: Equatable, Sendable {
 
     public var listenAddress: String?
     public var runners: [Runner] = []
+    /// The GitLab servers in the file, in lower case.
+    public private(set) var servers: Set<String> = []
 
     public init() {}
 
@@ -42,6 +44,10 @@ public struct RunnerConfig: Equatable, Sendable {
             runner.url = string(.runner(index, "url")) ?? ""
             runner.executor = string(.runner(index, "executor")) ?? ""
             runner.cpus = string(.runner(index, "docker.cpus")).flatMap(Double.init)
+            // Jobs can be linked under `clone_url` instead.
+            for address in [runner.url, string(.runner(index, "clone_url")) ?? ""] {
+                if let host = URL(string: address)?.host()?.lowercased() { config.servers.insert(host) }
+            }
             return runner
         }
         return config

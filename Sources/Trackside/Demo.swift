@@ -5,7 +5,7 @@ import RunnerCore
 /// Never touches the real runner, Docker, GitLab, job history or saved settings.
 @MainActor
 final class Demo {
-    enum Scene: String { case tour, off, idle, running, busy, passed, failed, finishing, quit, docker, dockerslow, sleep, problem, settings }
+    enum Scene: String { case tour, off, idle, running, busy, passed, failed, finishing, quit, docker, dockerslow, sleep, problem, settings, setup, alwayson }
 
     static let current = ProcessInfo.processInfo.environment["TRACKSIDE_DEMO"].map { Demo(Scene(rawValue: $0) ?? .tour) }
     nonisolated static let reduceMotion = ProcessInfo.processInfo.environment["TRACKSIDE_DEMO_REDUCE_MOTION"] == "1"
@@ -38,7 +38,8 @@ final class Demo {
 
     private init(_ scene: Scene) {
         self.scene = scene
-        service = DemoService(loaded: scene != .off && scene != .tour, crashing: scene == .problem)
+        service = DemoService(loaded: ![.off, .tour, .setup].contains(scene), crashing: scene == .problem, asksPolicy: scene == .alwayson)
+        if scene == .setup { setup = Setup(hasHomebrew: true, hasRunner: false, isConnected: false, hasJobList: false, glab: .missing) }
         target = switch scene {
         case .running, .finishing, .quit, .sleep: 3
         case .busy: 20
@@ -95,7 +96,20 @@ final class Demo {
         return file
     }()
 
-    var config: RunnerConfig { RunnerConfig.load(from: Self.configURL) ?? RunnerConfig() }
+    var config: RunnerConfig { setup.isConnected ? RunnerConfig.load(from: Self.configURL) ?? RunnerConfig() : RunnerConfig() }
+
+    /// A Mac that has nothing yet. Each step takes a moment, and connecting happens by itself, as if you did it in Terminal.
+    var setup = Setup(hasHomebrew: true, hasRunner: true, isConnected: true, hasJobList: true, glab: .ready)
+    var policy: RunPolicy? { scene == .setup || scene == .alwayson ? nil : .whileOpen }
+
+    func installRunner() async throws {
+        try await Task.sleep(for: .seconds(4))
+        setup.hasRunner = true
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            setup.isConnected = true
+        }
+    }
 
     /// Past runs, so there are estimates and a failure you haven't seen.
     static func history() -> JobHistory {
@@ -192,9 +206,12 @@ final class DemoService: ServiceControl, @unchecked Sendable {
     private var draining = false, terminated = false
     private var waiting: AsyncStream<Void>.Continuation?
 
-    init(loaded: Bool, crashing: Bool) {
+    private let asksPolicy: Bool
+
+    init(loaded: Bool, crashing: Bool, asksPolicy: Bool) {
         self.loaded = loaded
         self.crashing = crashing
+        self.asksPolicy = asksPolicy
     }
 
     var isDraining: Bool { lock.withLock { draining } }
@@ -233,5 +250,7 @@ final class DemoService: ServiceControl, @unchecked Sendable {
 
     func unload() async throws { lock.withLock { loaded = false } }
 
-    func keepFromStartingAtLogin() async {}
+    func kick() async {}
+    func applyPolicy() async {}
+    func startsAtLogin() async -> Bool { asksPolicy }
 }

@@ -7,6 +7,7 @@ struct SettingsWindow: View {
     enum Tab: Hashable { case runner(String), app }
 
     @Bindable var model: SettingsModel
+    let store: RunnerStore
     @State private var tab = Tab.app
     @State private var hasChosen = false
     @State private var isVisible = true
@@ -66,7 +67,7 @@ struct SettingsWindow: View {
 
     @ViewBuilder private var panel: some View {
         switch tab {
-        case .app: AppPanel(model: model)
+        case .app: AppPanel(model: model, store: store)
         case .runner(let id):
             if let runner = model.settings.runners.first(where: { $0.id == id }) {
                 RunnerPanel(model: model, runner: runner).id(id)

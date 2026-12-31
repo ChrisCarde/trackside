@@ -6,6 +6,12 @@ public enum HoldReason: String, Sendable {
     case docker
     /// The Mac wants to sleep: finish the current jobs, take no new ones.
     case sleep
+
+    /// Kept across launches, so a restart doesn't forget to turn the runner back on.
+    public static var saved: HoldReason? {
+        get { UserDefaults.standard.string(forKey: "hold").flatMap(HoldReason.init) }
+        set { UserDefaults.standard.set(newValue?.rawValue, forKey: "hold") }
+    }
 }
 
 public enum Holds {

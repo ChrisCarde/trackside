@@ -6,6 +6,7 @@ import SwiftUI
 /// The app's own switches, and what applies to every runner.
 struct AppPanel: View {
     let model: SettingsModel
+    let store: RunnerStore
     @AppStorage("showInMenuBar", store: Demo.settings) private var showInMenuBar = false
     @AppStorage(Sounds.setting, store: Demo.settings) private var playSounds = false
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
@@ -14,9 +15,15 @@ struct AppPanel: View {
     var body: some View {
         Form {
             Section {
+                Picker(selection: Binding(get: { store.policy ?? .always }, set: { store.choose($0) })) {
+                    Text("Only while Trackside is open").tag(RunPolicy.whileOpen)
+                    Text("Always on").tag(RunPolicy.always)
+                } label: {
+                    Text("Run GitLab Runner")
+                }
                 Toggle(isOn: Binding(get: { openAtLogin }, set: setOpenAtLogin)) {
                     Text("Open at login")
-                    Text(loginError ?? (openAtLogin ? "GitLab Runner starts with it." : "GitLab Runner stays off after a restart until you open Trackside."))
+                    Text(loginError ?? loginNote)
                 }
                 Toggle("Show in menu bar", isOn: $showInMenuBar)
                 Toggle(isOn: $playSounds) {
@@ -39,6 +46,9 @@ struct AppPanel: View {
                 }
                 .disabled(!model.hasConfig)
             }
+            if store.recommendsAmphetamine {
+                Section { AmphetamineTip().environment(\.openURL, OpenURLAction { _ in .systemAction }) }
+            }
         }
         .formStyle(.grouped)
         .tint(Theme.amber)
@@ -47,6 +57,11 @@ struct AppPanel: View {
         .contentMargins(.all, 0, for: .scrollContent)
         .onChange(of: playSounds) { if playSounds { Sounds.play(.passed) } }
         .onAppear { openAtLogin = SMAppService.mainApp.status == .enabled }
+    }
+
+    private var loginNote: String {
+        if store.policy != .whileOpen { return "GitLab Runner starts at login either way." }
+        return openAtLogin ? "GitLab Runner starts with it." : "GitLab Runner stays off after a restart until you open Trackside."
     }
 
     private var isDemo: Bool { Demo.current != nil }

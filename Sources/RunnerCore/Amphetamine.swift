@@ -62,6 +62,22 @@ public enum Amphetamine {
         }
     }
 
+    /// When to talk to Amphetamine: at once when something changes, otherwise every 30 seconds.
+    /// After it didn't answer, for example because you didn't allow it, also only every 30 seconds.
+    public struct Pace: Sendable {
+        private var last = Date.distantPast
+        private var failed = false
+        public init() {}
+
+        public func isDue(engage: Bool, use: Use?, now: Date = .now) -> Bool {
+            let changes = engage != (use != nil)
+            if changes && !failed { return true }
+            return (engage || changes) && now.timeIntervalSince(last) >= 30
+        }
+
+        public mutating func tried(answered: Bool, now: Date = .now) { (last, failed) = (now, !answered) }
+    }
+
     public static func wanted(jobs: Int, batteryPercent: Int?) -> Bool {
         jobs > 0 && (batteryPercent ?? 100) >= minimumBattery
     }

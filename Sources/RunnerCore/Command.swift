@@ -14,13 +14,15 @@ public enum Command {
 
     static let searchPath = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
+    public static func path(of tool: String) -> String? {
+        searchPath.map { "\($0)/\(tool)" }.first(where: FileManager.default.isExecutableFile(atPath:))
+    }
+
     public static func run(
         _ tool: String, _ arguments: [String],
         environment: [String: String] = [:], timeout: TimeInterval = 15
     ) async throws -> Output {
-        guard let path = searchPath.map({ "\($0)/\(tool)" })
-            .first(where: FileManager.default.isExecutableFile(atPath:))
-        else { throw NotFound(tool: tool) }
+        guard let path = path(of: tool) else { throw NotFound(tool: tool) }
 
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {

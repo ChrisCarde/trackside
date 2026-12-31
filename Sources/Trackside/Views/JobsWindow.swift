@@ -44,7 +44,8 @@ struct JobsWindow: View {
             ToolbarItem(placement: .primaryAction) { HistoryButton(store: store) }
         }
         // After the toolbar, so it covers History too.
-        .environment(\.openURL, OpenURLAction { _ in store.isDemo ? .handled : .systemAction })
+        .environment(\.openURL, OpenURLAction { store.open($0) })
+        .sheet(isPresented: Bindable(store).showsSetup) { SetupView(store: store) }
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .background { WindowVisibility(isVisible: $isVisible) }

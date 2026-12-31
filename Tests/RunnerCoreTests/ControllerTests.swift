@@ -27,7 +27,9 @@ final class FakeService: ServiceControl, @unchecked Sendable {
     func finish() { lock.withLock { exitContinuation }?.finish() }
     func load() async throws { record("load") }
     func unload() async throws { record("unload") }
-    func keepFromStartingAtLogin() async { record("no autostart") }
+    func kick() async { record("kick") }
+    func applyPolicy() async { record("policy") }
+    func startsAtLogin() async -> Bool { false }
 
     func waitFor(_ entry: String) async {
         while !log.contains(entry) { await Task.yield() }
@@ -55,7 +57,7 @@ final class FakeService: ServiceControl, @unchecked Sendable {
         #expect(await controller.phase == .finishingThenOn)
         service.finish()
         try await off
-        #expect(service.log == ["QUIT"])
+        #expect(service.log == ["QUIT", "kick"])
     }
 
     @Test func changingYourMindTwiceStillTurnsOff() async throws {
@@ -86,10 +88,31 @@ final class FakeService: ServiceControl, @unchecked Sendable {
         #expect(await controller.phase == .steady)
     }
 
+    @Test func restartFinishesJobsFirst() async throws {
+        let service = FakeService(), controller = RunnerController(service: service)
+        async let restart: Void = controller.restart()
+        await service.waitFor("QUIT")
+        #expect(await controller.phase == .finishingThenOn)
+        service.finish()
+        try await restart
+        #expect(service.log == ["QUIT", "kick"])
+        #expect(await controller.phase == .steady)
+    }
+
+    @Test func turningOffWhileItRestartsTurnsItOff() async throws {
+        let service = FakeService(), controller = RunnerController(service: service)
+        async let restart: Void = controller.restart()
+        await service.waitFor("QUIT")
+        try await controller.turnOff()
+        service.finish()
+        try await restart
+        #expect(service.log == ["QUIT", "unload"])
+    }
+
     @Test func adoptingDoesNotDisturbTheRunner() async {
         let service = FakeService()
         await RunnerController(service: service).adopt()
-        #expect(service.log == ["no autostart"])
+        #expect(service.log == ["policy"])
     }
 
     // MARK: The helper that takes over when the app is gone
@@ -121,11 +144,23 @@ final class FakeService: ServiceControl, @unchecked Sendable {
         try? await Task.sleep(for: .milliseconds(60))
         service.finish()
         #expect(await outcome == .handedOver)
-        #expect(service.log == ["QUIT"])
+        #expect(service.log == ["QUIT", "kick"])
 
         let quick = FakeService()
         #expect(await Watcher(service: quick, appExit: {}, appIsBack: { true }).run() == .handedOver)
         #expect(quick.log == [])
+    }
+
+    @Test func helperLeavesAnAlwaysOnRunnerAlone() async {
+        let service = FakeService()
+        #expect(await Watcher(service: service, policy: { .always }, appExit: {}, appIsBack: { false }).run() == .leftOn)
+        #expect(service.log == [])
+        // Undecided counts as "leave it".
+        #expect(await Watcher(service: service, policy: { nil }, isHeld: { true }, appExit: {}, appIsBack: { false }).run() == .leftOn)
+        #expect(service.log == [])
+        // The app was holding it back for Docker or sleep, and can't let go of it any more.
+        #expect(await Watcher(service: service, policy: { .always }, isHeld: { true }, appExit: {}, appIsBack: { false }).run() == .leftOn)
+        #expect(service.log == ["load"])
     }
 
     @Test func helperWaitsForTheAppToEnd() async {

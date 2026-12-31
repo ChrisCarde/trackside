@@ -17,6 +17,12 @@ public struct RunningJob: Equatable, Sendable, Identifiable {
     /// `group/app` from `https://host/group/app/-/jobs/1`.
     public var projectPath: String { Self.projectPath(of: url) }
 
+    /// Whether a link is safe to open and to look up. A job can put any address on a container
+    /// it starts, so only web pages of servers you use count.
+    public static func isTrusted(_ link: URL, servers: Set<String>) -> Bool {
+        ["https", "http"].contains(link.scheme?.lowercased()) && link.host().map { servers.contains($0.lowercased()) } == true
+    }
+
     static func projectPath(of url: URL) -> String {
         let path = url.path().components(separatedBy: "/-/").first ?? ""
         return path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))

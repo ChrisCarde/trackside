@@ -202,9 +202,14 @@ public actor ConfigSaver {
 
     @discardableResult
     public func save(_ settings: RunnerSettings, changedFrom old: RunnerSettings) async throws -> RunnerSettings {
+        try await edit { try settings.write(to: &$0, changedFrom: old) }
+    }
+
+    @discardableResult
+    public func edit(_ change: @Sendable (inout ConfigFile) throws -> Void) async throws -> RunnerSettings {
         let original = try ConfigFile(contentsOf: url)
         var file = original
-        try settings.write(to: &file, changedFrom: old)
+        try change(&file)
         guard file != original else { return RunnerSettings(file) }
 
         // A private copy next to the original, so it can take its place in one move.
