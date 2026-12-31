@@ -22,7 +22,7 @@ struct AppPanel: View {
                 } label: {
                     Text("Run GitLab Runner")
                 }
-                Toggle(isOn: Binding(get: { openAtLogin }, set: setOpenAtLogin)) {
+                Toggle(isOn: Binding(get: { openAtLogin }, set: { setOpenAtLogin($0) })) {
                     Text("Open at login")
                     Text(loginError ?? loginNote)
                 }
