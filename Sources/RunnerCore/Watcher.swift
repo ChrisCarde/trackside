@@ -72,7 +72,9 @@ public struct Watcher: Sendable {
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
-        var arguments = [path, flag, "\(getpid())"].map { strdup($0) } + [nil]
+        let words: [String] = [path, flag, "\(getpid())"]
+        var arguments: [UnsafeMutablePointer<CChar>?] = words.map { strdup($0) }
+        arguments.append(nil)
         defer { arguments.forEach { free($0) } }
         var pid: pid_t = 0
         posix_spawn(&pid, path, nil, &attributes, &arguments, environ)
