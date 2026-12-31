@@ -77,6 +77,7 @@ rm -rf "$out"
 mkdir -p "$out"
 bundle_app
 sign_app "$identities" --options runtime --timestamp
+if grep -rqF "$HOME/" "$app"; then fail "the app contains paths of this Mac"; fi
 
 step "Notarizing the app"
 ditto -c -k --keepParent "$app" build/notarize.zip

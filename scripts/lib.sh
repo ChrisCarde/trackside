@@ -17,6 +17,8 @@ bundle_app() {
     rm -rf "$app" "$iconset"
     mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks" "$iconset"
     cp "$products/Trackside" "$contents/MacOS/Trackside"
+    # The debug symbols name the folders of the Mac it was built on.
+    strip -S "$contents/MacOS/Trackside"
     cp Resources/Info.plist "$contents/Info.plist"
 
     "$products/Trackside" --export-icon "$iconset"
