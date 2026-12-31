@@ -66,7 +66,7 @@ final class RunnerStore {
     private let sleepGuard = SleepGuard()
     /// What Runner changed in Amphetamine; kept across launches so it is always undone.
     private(set) var amphetamineUse: Amphetamine.Use? {
-        didSet { UserDefaults.standard.set(amphetamineUse?.rawValue, forKey: "amphetamineUse") }
+        didSet { UserDefaults.standard.set(amphetamineUse?.rawValue, forKey: Amphetamine.useKey) }
     }
     private var amphetamineBusy = false
     private var amphetamineCheckedAt = Date.distantPast
@@ -98,6 +98,14 @@ final class RunnerStore {
     private var hasRefreshed = false
     private var tasks: [Task<Void, Never>] = []
 
+    /// On its way out: finishing jobs, or aborting them.
+    private(set) var isQuitting = false
+    private(set) var isAborting = false
+    private var quitError: String?
+    /// Opening the app turns the runner on; until then it may still be going off from last time.
+    private var startsUntil: Date?
+    private var hasAdopted = false
+
     init(demo: Demo? = .current) {
         self.demo = demo
         if let demo {
@@ -112,7 +120,7 @@ final class RunnerStore {
             historySeenAt = saved.object(forKey: "historySeenAt") as? Date ?? .now
             hold = saved.string(forKey: "hold").flatMap(HoldReason.init)
             heldSince = hold == nil ? nil : .now
-            amphetamineUse = saved.string(forKey: "amphetamineUse").flatMap(Amphetamine.Use.init)
+            amphetamineUse = saved.string(forKey: Amphetamine.useKey).flatMap(Amphetamine.Use.init)
             saved.set(historySeenAt, forKey: "historySeenAt")
         }
     }
@@ -150,7 +158,12 @@ final class RunnerStore {
 
     func start() {
         guard tasks.isEmpty else { return }
-        if let demo { Task { await demo.play(on: self) } }
+        if let demo {
+            Task { await demo.play(on: self) }
+        } else {
+            startsUntil = .now.addingTimeInterval(20)
+            Watcher.start()
+        }
         tasks = [
             Task { [weak self] in
                 while let self, !Task.isCancelled {
@@ -175,13 +188,15 @@ final class RunnerStore {
 
     var isFinishing: Bool {
         switch status {
-        case .finishing, .finishingThenOn: true
+        case .finishing, .finishingThenQuitting, .finishingThenOn: true
         default: false
         }
     }
 
     func setOn(_ on: Bool) {
         errorMessage = nil
+        startsUntil = nil
+        if on { stopQuitting() }
         if hold != nil {
             // Already on, just held back; switching off stops the hold.
             if !on { hold = nil }
@@ -221,6 +236,53 @@ final class RunnerStore {
         }
     }
 
+    // MARK: Opening and quitting
+
+    /// The runner belongs to the app: it is on once the app is open.
+    private func startWithTheApp() async {
+        guard let until = startsUntil else { return }
+        guard until > .now, !isQuitting else { startsUntil = nil; return }
+        guard await controller.phase == .steady else { return }
+        if service != .stopped {
+            if !hasAdopted { await controller.adopt() }
+            hasAdopted = true
+        } else if hold == nil {
+            setOn(true)
+        }
+    }
+
+    /// Takes no new jobs and finishes the current ones, or aborts them.
+    func startQuitting(aborting: Bool = false) {
+        (isQuitting, isAborting, quitError, startsUntil) = (true, aborting, nil, nil)
+        errorMessage = nil
+        hold = nil
+    }
+
+    func stopQuitting() { (isQuitting, isAborting) = (false, false) }
+
+    enum QuitProgress { case working, off, failed(String) }
+
+    /// Called again and again while quitting.
+    func continueQuitting() async -> QuitProgress {
+        if let quitError { return .failed(quitError) }
+        switch await controller.phase {
+        case .steady:
+            if await controller.state() == .stopped { return .off }
+            fallthrough
+        case .finishingThenOn:
+            Task {
+                do { try await controller.turnOff() } catch { quitError = error.localizedDescription }
+            }
+        case .finishing where isAborting:
+            await controller.stopNow()
+        case .finishing, .turningOn, .stoppingNow: break
+        }
+        // Lets the phase change before it is shown.
+        try? await Task.sleep(for: .milliseconds(50))
+        await updateStatus()
+        return .working
+    }
+
     // MARK: Polling
 
     private func refresh() async {
@@ -239,7 +301,8 @@ final class RunnerStore {
             if needsDocker { dockerAvailable = await DockerGuard.ping() }
             sleepPending = simulateSleep ? true : await sleepGuard.sleepPending()
         }
-        await applyHolds()
+        if !isQuitting { await applyHolds() }
+        await startWithTheApp()
 
         if let demo {
             if case .running = service { update(jobs: demo.poll()) } else { update(jobs: [], certain: true) }
@@ -308,23 +371,21 @@ final class RunnerStore {
     /// Keeps the Mac awake with the lid closed while jobs run, through Amphetamine.
     private func updateAmphetamine() async {
         let engage = Amphetamine.wanted(jobs: jobs.count, batteryPercent: conditions.batteryPercent)
-        // While relying on your session, look every 30 s in case it has ended.
-        let relyingOnYours = engage && (amphetamineUse == .yourSessionCovers || amphetamineUse == .changedYourSession)
-            && Date.now.timeIntervalSince(amphetamineCheckedAt) >= 30
-        guard engage != (amphetamineUse != nil) || relyingOnYours, !amphetamineBusy else { return }
+        // Look every 30 s in case your session is about to end, has ended, or has replaced Runner's.
+        let isDue = engage && Date.now.timeIntervalSince(amphetamineCheckedAt) >= 30
+        guard engage != (amphetamineUse != nil) || isDue, !amphetamineBusy else { return }
         amphetamineCheckedAt = .now
         if engage && !Amphetamine.isInstalled { return }
         amphetamineBusy = true
         defer { amphetamineBusy = false }
         guard let state = await Amphetamine.state() else { return }
-        let plan = Amphetamine.plan(engage: engage, use: amphetamineUse, state: state)
+        let plan = Amphetamine.plan(engage: engage, use: amphetamineUse, state: state, lidClosed: sleepGuard.lidClosed())
         if await Amphetamine.perform(plan.steps) || !engage { amphetamineUse = plan.use }
     }
 
     /// Undoes any Amphetamine change before quitting.
     func releaseAmphetamine() async {
-        guard let use = amphetamineUse, let state = await Amphetamine.state() else { return }
-        await Amphetamine.perform(Amphetamine.plan(engage: false, use: use, state: state).steps)
+        guard let use = amphetamineUse, await Amphetamine.release(use) else { return }
         amphetamineUse = nil
     }
 
@@ -349,7 +410,7 @@ final class RunnerStore {
         status = RunnerStatus(
             service: service, phase: phase, jobs: jobs.count,
             needsDocker: needsDocker, dockerAvailable: dockerAvailable,
-            hold: hold, dockerSlow: dockerSlow)
+            hold: hold, dockerSlow: dockerSlow, quitting: isQuitting)
         DockStatus.show(status, onBattery: conditions.batteryPercent != nil)
     }
 

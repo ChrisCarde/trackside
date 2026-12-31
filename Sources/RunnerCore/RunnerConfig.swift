@@ -1,7 +1,7 @@
 import Foundation
 
 /// The few non-secret settings the app needs from `config.toml`.
-/// Only the keys listed here are ever kept; tokens are skipped.
+/// Only the keys listed here are ever kept; tokens are skipped. `RunnerSettings` has the ones you can change.
 public struct RunnerConfig: Equatable, Sendable {
     public struct Runner: Equatable, Sendable, Identifiable {
         public var id = 0
@@ -31,46 +31,20 @@ public struct RunnerConfig: Equatable, Sendable {
     }
 
     public static func parse(_ text: String) -> RunnerConfig {
+        let file = ConfigFile(text)
+        func string(_ key: ConfigFile.Key) -> String? { if case .string(let value)? = file.value(key) { value } else { nil } }
         var config = RunnerConfig()
-        var section = ""
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("[") {
-                section = line.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
-                if section == "[[runners]]" { config.runners.append(Runner()) }
-                continue
-            }
-            guard !line.hasPrefix("#"), let equals = line.firstIndex(of: "=") else { continue }
-            let key = line[..<equals].trimmingCharacters(in: .whitespaces)
-            let value = scalar(line[line.index(after: equals)...])
-            let last = config.runners.count - 1
-
-            switch (section, key) {
-            case ("", "listen_address"): config.listenAddress = value
-            case ("[[runners]]", "id"): config.runners[last].id = Int(value) ?? 0
-            case ("[[runners]]", "name"): config.runners[last].name = value
-            case ("[[runners]]", "url"): config.runners[last].url = value
-            case ("[[runners]]", "executor"): config.runners[last].executor = value
-            case ("[runners.docker]", "cpus") where last >= 0: config.runners[last].cpus = Double(value)
-            default: break
-            }
+        config.listenAddress = string(.global("listen_address"))
+        config.runners = (0..<file.runnerCount).map { index in
+            var runner = Runner()
+            if case .integer(let id)? = file.value(.runner(index, "id")) { runner.id = id }
+            runner.name = string(.runner(index, "name")) ?? ""
+            runner.url = string(.runner(index, "url")) ?? ""
+            runner.executor = string(.runner(index, "executor")) ?? ""
+            runner.cpus = string(.runner(index, "docker.cpus")).flatMap(Double.init)
+            return runner
         }
         return config
-    }
-
-    private static func scalar(_ text: Substring) -> String {
-        let text = text.trimmingCharacters(in: .whitespaces)
-        guard let quote = text.first, quote == "\"" || quote == "'" else {
-            return text.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
-        }
-        var result = "", escaped = false
-        for character in text.dropFirst() {
-            if escaped { result.append(character); escaped = false }
-            else if character == "\\" && quote == "\"" { escaped = true }
-            else if character == quote { break }
-            else { result.append(character) }
-        }
-        return result
     }
 
     /// Where the runner's local job list is served, if it is turned on.

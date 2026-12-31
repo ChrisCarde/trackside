@@ -11,6 +11,7 @@ struct JobsWindow: View {
     @State private var hoveredJob: Int?
     @State private var clock = SecondClock()
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         GeometryReader { proxy in
@@ -39,6 +40,7 @@ struct JobsWindow: View {
         .frame(minWidth: 480, minHeight: 440)
         .toolbar {
             ToolbarSpacer(.flexible)
+            ToolbarItem(placement: .primaryAction) { SettingsLink { Label("Settings", systemImage: "gearshape") }.help("Settings") }
             ToolbarItem(placement: .primaryAction) { HistoryButton(store: store) }
         }
         // After the toolbar, so it covers History too.
@@ -48,6 +50,7 @@ struct JobsWindow: View {
         .background { WindowVisibility(isVisible: $isVisible) }
         .onChange(of: isVisible, initial: true) { store.isWatching = isVisible }
         .onChange(of: isVisible && !store.jobs.isEmpty, initial: true) { _, isNeeded in clock.run(isNeeded) }
+        .task { if Demo.current?.scene == .settings { openSettings() } }
         .onDisappear {
             // Said outright: a view that is gone no longer reacts to `isVisible` changing.
             isVisible = false
@@ -112,7 +115,7 @@ private struct FlyToHistory: Transition {
 }
 
 /// Tells whether any part of this window can be seen, so animation can stop when it can't.
-private struct WindowVisibility: NSViewRepresentable {
+struct WindowVisibility: NSViewRepresentable {
     @Binding var isVisible: Bool
 
     func makeNSView(context: Context) -> Probe {

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import RunnerCore
 
-private final class FakeService: ServiceControl, @unchecked Sendable {
+final class FakeService: ServiceControl, @unchecked Sendable {
     private let lock = NSLock()
     private var _log: [String] = []
     private var exitContinuation: AsyncStream<Void>.Continuation?
@@ -27,6 +27,7 @@ private final class FakeService: ServiceControl, @unchecked Sendable {
     func finish() { lock.withLock { exitContinuation }?.finish() }
     func load() async throws { record("load") }
     func unload() async throws { record("unload") }
+    func keepFromStartingAtLogin() async { record("no autostart") }
 
     func waitFor(_ entry: String) async {
         while !log.contains(entry) { await Task.yield() }
@@ -83,5 +84,71 @@ private final class FakeService: ServiceControl, @unchecked Sendable {
         try await controller.turnOn()
         #expect(service.log == ["load"])
         #expect(await controller.phase == .steady)
+    }
+
+    @Test func adoptingDoesNotDisturbTheRunner() async {
+        let service = FakeService()
+        await RunnerController(service: service).adopt()
+        #expect(service.log == ["no autostart"])
+    }
+
+    // MARK: The helper that takes over when the app is gone
+
+    @Test func helperFinishesJobsThenTurnsOff() async {
+        let service = FakeService()
+        let watcher = Watcher(service: service, interval: .milliseconds(5), appExit: {}, appIsBack: { false })
+        async let outcome = watcher.run()
+        await service.waitFor("QUIT")
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(service.log == ["QUIT"])
+        service.finish()
+        #expect(await outcome == .turnedOff)
+        #expect(service.log == ["QUIT", "unload"])
+    }
+
+    @Test func helperHasNothingToDoAfterANormalQuit() async {
+        let service = FakeService(.stopped)
+        let watcher = Watcher(service: service, appExit: {}, appIsBack: { false })
+        #expect(await watcher.run() == .alreadyOff)
+        #expect(service.log == [])
+    }
+
+    @Test func helperStepsBackWhenTheAppIsOpenAgain() async {
+        let service = FakeService()
+        let watcher = Watcher(service: service, interval: .milliseconds(5), appExit: {}, appIsBack: { service.log.contains("QUIT") })
+        async let outcome = watcher.run()
+        await service.waitFor("QUIT")
+        try? await Task.sleep(for: .milliseconds(60))
+        service.finish()
+        #expect(await outcome == .handedOver)
+        #expect(service.log == ["QUIT"])
+
+        let quick = FakeService()
+        #expect(await Watcher(service: quick, appExit: {}, appIsBack: { true }).run() == .handedOver)
+        #expect(quick.log == [])
+    }
+
+    @Test func helperWaitsForTheAppToEnd() async {
+        let service = FakeService(), (gone, app) = AsyncStream<Void>.makeStream()
+        let watcher = Watcher(service: service, appExit: { for await _ in gone {} }, appIsBack: { false })
+        async let outcome = watcher.run()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(service.log == [])
+        app.finish()
+        await service.waitFor("QUIT")
+        service.finish()
+        #expect(await outcome == .turnedOff)
+    }
+
+    @Test func quittingHasItsOwnStatus() {
+        func status(_ phase: RunnerController.Phase, _ jobs: Int, _ service: ServiceState = .running(pid: 1)) -> RunnerStatus {
+            RunnerStatus(service: service, phase: phase, jobs: jobs, needsDocker: false, dockerAvailable: true, quitting: true)
+        }
+        #expect(status(.finishing, 3).sentence == "Finishing 3 jobs, then quitting")
+        #expect(status(.finishing, 0).sentence == "Turning off…")
+        #expect(status(.stoppingNow, 3) == .stoppingNow)
+        #expect(status(.steady, 0, .stopped) == .off)
+        #expect(!status(.finishing, 3).isOn)
+        #expect(status(.finishing, 3).badge == "3")
     }
 }

@@ -93,6 +93,14 @@ import Testing
         #expect(usage == [1: Usage(cores: 2, memoryBytes: 1.5 * 1_073_741_824)])
     }
 
+    @Test func dockerCapacity() {
+        #expect(Docker.parseCapacity("18 100861726720\n") == Docker.Capacity(cores: 18, memory: 100_861_726_720))
+        // What it says while Docker isn't running, with or without a message.
+        #expect(Docker.parseCapacity("0 0\n") == nil)
+        #expect(Docker.parseCapacity("Cannot connect to the Docker daemon") == nil)
+        #expect(Docker.parseCapacity("") == nil)
+    }
+
     @Test func shellUsageCoversTheWholeTree() {
         let ps = "  1 0 5.0 10\n 50 1 1.0 10\n 60 50 100.0 1\n 61 60 50.0 2\n 70 1 9.0 9\n"
         #expect(ShellJobs.usage(under: 50, ps: ps) == Usage(cores: 1.5, memoryBytes: 3072))
@@ -156,27 +164,64 @@ import Testing
         let yoursClosed = A.State(active: true, remaining: 1500, closedDisplay: true)
         let ours = A.State(active: true, remaining: 0, closedDisplay: true)
 
+        // None of yours: Runner's own, ended with the jobs.
         #expect(A.plan(engage: true, use: nil, state: none) == ([.startSession, .enableClosedDisplay], .ownSession))
+        #expect(A.plan(engage: true, use: .ownSession, state: ours) == ([], .ownSession))
+        #expect(A.plan(engage: false, use: .ownSession, state: ours) == ([.endSession], nil))
+        // You ended Runner's session: deliberate.
+        #expect(A.plan(engage: true, use: .ownSession, state: none) == ([], .ownSession))
+
+        // Yours, with time to spare: only the lid.
         #expect(A.plan(engage: true, use: nil, state: yours) == ([.enableClosedDisplay], .changedYourSession))
         #expect(A.plan(engage: true, use: nil, state: yoursClosed) == ([], .yourSessionCovers))
-        #expect(A.plan(engage: true, use: .ownSession, state: ours) == ([], .ownSession))
-        #expect(A.plan(engage: true, use: .ownSession, state: none) == ([], .ownSession))
+        #expect(A.plan(engage: true, use: .yourSessionCovers, state: yoursClosed) == ([], .yourSessionCovers))
+        // Yours ended while jobs run: take over.
         #expect(A.plan(engage: true, use: .yourSessionCovers, state: none) == ([.startSession, .enableClosedDisplay], .ownSession))
         #expect(A.plan(engage: true, use: .changedYourSession, state: none) == ([.startSession, .enableClosedDisplay], .ownSession))
-        #expect(A.plan(engage: true, use: .yourSessionCovers, state: yoursClosed) == ([], .yourSessionCovers))
-        #expect(A.plan(engage: false, use: .ownSession, state: ours) == ([.endSession], nil))
-        // You replaced Runner's session with your own: leave it alone.
-        #expect(A.plan(engage: false, use: .ownSession, state: yoursClosed) == ([], nil))
+        // Jobs done: never ended, and the lid goes back to how you had it.
         #expect(A.plan(engage: false, use: .changedYourSession, state: yoursClosed) == ([.disableClosedDisplay], nil))
         #expect(A.plan(engage: false, use: .changedYourSession, state: none) == ([], nil))
         #expect(A.plan(engage: false, use: .yourSessionCovers, state: yoursClosed) == ([], nil))
+        // You replaced Runner's session with your own: from then on it is yours.
+        #expect(A.plan(engage: true, use: .ownSession, state: yours) == ([.enableClosedDisplay], .changedYourSession))
+        #expect(A.plan(engage: false, use: .ownSession, state: yoursClosed) == ([], nil))
 
         #expect(A.wanted(jobs: 1, batteryPercent: nil))
         #expect(A.wanted(jobs: 1, batteryPercent: 20))
         #expect(!A.wanted(jobs: 1, batteryPercent: 19))
         #expect(!A.wanted(jobs: 0, batteryPercent: nil))
-        #expect(A.parseState("true, 1500, false\n") == yours)
+        #expect(A.parseState("true, 1500, false, true\n") == yours)
+        #expect(A.parseState("true, 1500, false") == nil)
         #expect(A.parseState("nonsense") == nil)
+    }
+
+    @Test func amphetamineExtendsYourTimedSession() {
+        typealias A = Amphetamine
+        func state(_ remaining: Int, closed: Bool = true, display: Bool = false) -> A.State {
+            A.State(active: true, remaining: remaining, closedDisplay: closed, displaySleepAllowed: display)
+        }
+        let extend = A.Step.extendSession(displaySleepAllowed: false)
+
+        #expect(A.plan(engage: true, use: .yourSessionCovers, state: state(900)) == ([], .yourSessionCovers))
+        #expect(A.plan(engage: true, use: .yourSessionCovers, state: state(899)) == ([extend, .enableClosedDisplay], .yourSessionCovers))
+        #expect(A.plan(engage: true, use: nil, state: state(60, display: true))
+            == ([.extendSession(displaySleepAllowed: true), .enableClosedDisplay], .yourSessionCovers))
+        // Remember that the lid was your choice, also after extending.
+        #expect(A.plan(engage: true, use: nil, state: state(60, closed: false)) == ([extend, .enableClosedDisplay], .changedYourSession))
+        #expect(A.plan(engage: true, use: .changedYourSession, state: state(60)) == ([extend, .enableClosedDisplay], .changedYourSession))
+        // You set the lid back during the jobs: respected.
+        #expect(A.plan(engage: true, use: .changedYourSession, state: state(900, closed: false)) == ([], .changedYourSession))
+        #expect(A.plan(engage: true, use: .changedYourSession, state: state(60, closed: false)) == ([extend, .disableClosedDisplay], .changedYourSession))
+        // Lid closed: as late as possible.
+        #expect(A.plan(engage: true, use: .yourSessionCovers, state: state(120), lidClosed: true) == ([], .yourSessionCovers))
+        #expect(A.plan(engage: true, use: .yourSessionCovers, state: state(119), lidClosed: true).steps == [extend, .enableClosedDisplay])
+        // Open-ended, Trigger, and until a set time: nothing to extend.
+        for remaining in [0, -1, -2] {
+            #expect(A.plan(engage: true, use: .yourSessionCovers, state: state(remaining)) == ([], .yourSessionCovers))
+        }
+        // No jobs, no extension.
+        #expect(A.plan(engage: false, use: .yourSessionCovers, state: state(60)) == ([], nil))
+        #expect(extend.command == "start new session with options {duration:30, interval:minutes, displaySleepAllowed:false}")
     }
 
     @Test func holds() {

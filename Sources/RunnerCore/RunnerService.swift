@@ -16,6 +16,8 @@ public protocol ServiceControl: Sendable {
     func exit(of pid: Int32) -> AsyncStream<Void>
     func load() async throws
     func unload() async throws
+    /// It should only run while the app does, so macOS must not start it at login by itself.
+    func keepFromStartingAtLogin() async
 }
 
 public struct ServiceError: LocalizedError, Equatable {
@@ -25,13 +27,12 @@ public struct ServiceError: LocalizedError, Equatable {
 
 /// The Homebrew launchd service.
 public struct LaunchdService: ServiceControl {
-    public static let label = "sh.brew.gitlab-runner"
+    /// `RUNNER_SERVICE` points the app at another service's plist, for trying it out.
+    private static let plist = ProcessInfo.processInfo.environment["RUNNER_SERVICE"].map(URL.init(fileURLWithPath:))
+        ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/LaunchAgents/sh.brew.gitlab-runner.plist")
+    private var plist: URL { Self.plist }
     private var domain: String { "gui/\(getuid())" }
-    private var target: String { "\(domain)/\(Self.label)" }
-    private var plist: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/LaunchAgents/\(Self.label).plist")
-    }
+    private var target: String { "\(domain)/\(plist.deletingPathExtension().lastPathComponent)" }
 
     public init() {}
 
@@ -67,6 +68,7 @@ public struct LaunchdService: ServiceControl {
             // `brew services stop` removes the plist; brew can recreate it.
             let brew = try await Command.run("brew", ["services", "start", "gitlab-runner"], timeout: 60)
             guard brew.succeeded else { throw ServiceError("Homebrew couldn't start GitLab Runner.") }
+            await keepFromStartingAtLogin()
             return
         }
         _ = try await Command.run("launchctl", ["enable", target])
@@ -74,12 +76,17 @@ public struct LaunchdService: ServiceControl {
         if !output.succeeded, await state() == .stopped {
             throw ServiceError("macOS couldn't start GitLab Runner (launchctl error \(output.status)).")
         }
+        await keepFromStartingAtLogin()
+    }
+
+    /// A disabled service that is already loaded keeps running, and still restarts after a crash.
+    public func keepFromStartingAtLogin() async {
+        _ = try? await Command.run("launchctl", ["disable", target])
     }
 
     public func unload() async throws {
         let output = try await Command.run("launchctl", ["bootout", target])
-        // Keeps it off at the next login too.
-        _ = try await Command.run("launchctl", ["disable", target])
+        await keepFromStartingAtLogin()
         for _ in 0..<40 {
             if await state() == .stopped { return }
             try await Task.sleep(for: .milliseconds(250))
@@ -114,6 +121,9 @@ public actor RunnerController {
     }
 
     public func state() async -> ServiceState { await service.state() }
+
+    /// Takes over a runner that is already on, without disturbing its jobs.
+    public func adopt() async { await service.keepFromStartingAtLogin() }
 
     public func turnOn() async throws {
         switch phase {

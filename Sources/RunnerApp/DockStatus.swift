@@ -80,7 +80,7 @@ enum DockStatus {
 
     static func show(_ status: RunnerStatus, onBattery: Bool) {
         let hasJobs = switch status {
-        case .running(let n), .finishing(let n), .finishingThenOn(let n), .sleeping(let n): n > 0
+        case .running(let n), .finishing(let n), .finishingThenQuitting(let n), .finishingThenOn(let n), .sleeping(let n): n > 0
         default: false
         }
         lap(hasJobs && !onBattery && !Motion.isReduced && !ProcessInfo.processInfo.isLowPowerModeEnabled)
@@ -89,7 +89,7 @@ enum DockStatus {
         shown = status
         look = switch status {
         case .off: .off
-        case .finishing, .finishingThenOn, .stoppingNow, .turningOn, .checking, .waitingForDocker, .sleeping: .dimmed
+        case .finishing, .finishingThenQuitting, .finishingThenOn, .stoppingNow, .turningOn, .checking, .waitingForDocker, .sleeping: .dimmed
         default: .normal
         }
         NSApp.dockTile.contentView = tile
@@ -152,7 +152,7 @@ enum DockStatus {
 
 /// What can be done in each state; shared by the Dock menu, menu bar and window.
 enum StatusAction: CaseIterable, Identifiable {
-    case turnOn, turnOff, keepOn, stopNow
+    case turnOn, turnOff, keepOn, stopNow, quitNow
     var id: Self { self }
 
     static func available(for status: RunnerStatus) -> [StatusAction] {
@@ -160,6 +160,7 @@ enum StatusAction: CaseIterable, Identifiable {
         case .off: [.turnOn]
         case .idle, .running, .problem: [.turnOff]
         case .finishing: [.stopNow, .keepOn]
+        case .finishingThenQuitting: [.quitNow, .keepOn]
         case .finishingThenOn, .waitingForDocker, .sleeping: [.turnOff]
         case .checking, .turningOn, .stoppingNow: []
         }
@@ -171,6 +172,7 @@ enum StatusAction: CaseIterable, Identifiable {
         case .turnOff: "Turn Off"
         case .keepOn: "Keep On"
         case .stopNow: "Stop Now"
+        case .quitNow: "Quit Now…"
         }
     }
 
@@ -179,6 +181,8 @@ enum StatusAction: CaseIterable, Identifiable {
         case .turnOn, .keepOn: store.setOn(true)
         case .turnOff: store.setOn(false)
         case .stopNow: store.confirmStopNow()
+        // `Quitter` asks if you are sure.
+        case .quitNow: NSApp.terminate(nil)
         }
     }
 }

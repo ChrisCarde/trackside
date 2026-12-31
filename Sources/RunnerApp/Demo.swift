@@ -1,11 +1,11 @@
-import Foundation
+import AppKit
 import RunnerCore
 
 /// Invented jobs for trying out the interface: `RUNNER_DEMO=<scene>`.
 /// Never touches the real runner, Docker, GitLab, job history or saved settings.
 @MainActor
 final class Demo {
-    enum Scene: String { case tour, off, idle, running, busy, passed, failed, finishing, docker, dockerslow, sleep, problem }
+    enum Scene: String { case tour, off, idle, running, busy, passed, failed, finishing, quit, docker, dockerslow, sleep, problem, settings }
 
     static let current = ProcessInfo.processInfo.environment["RUNNER_DEMO"].map { Demo(Scene(rawValue: $0) ?? .tour) }
     nonisolated static let reduceMotion = ProcessInfo.processInfo.environment["RUNNER_DEMO_REDUCE_MOTION"] == "1"
@@ -40,7 +40,7 @@ final class Demo {
         self.scene = scene
         service = DemoService(loaded: scene != .off && scene != .tour, crashing: scene == .problem)
         target = switch scene {
-        case .running, .finishing, .sleep: 3
+        case .running, .finishing, .quit, .sleep: 3
         case .busy: 20
         default: 0
         }
@@ -60,14 +60,42 @@ final class Demo {
 
     var dockerSlow: Bool { scene == .dockerslow }
 
-    let config: RunnerConfig = {
-        var config = RunnerConfig()
-        var docker = RunnerConfig.Runner(), shell = RunnerConfig.Runner()
-        (docker.id, docker.name, docker.executor, docker.cpus) = (1, "Demo Docker", "docker", 6)
-        (shell.id, shell.name, shell.executor) = (2, "Demo shell", "shell")
-        config.runners = [docker, shell]
-        return config
+    /// An invented `config.toml`, so Settings has something to change.
+    static let configURL: URL = {
+        let folder = URL.temporaryDirectory.appending(path: "runner-demo")
+        let file = folder.appending(path: "config.toml")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? Data("""
+        concurrent = 20
+
+        [[runners]]
+          name = "Demo Docker"
+          url = "https://gitlab.example.com"
+          id = 1
+          limit = 16
+          token = "not-a-real-token"
+          executor = "docker"
+          environment = ["DOCKER_DEFAULT_PLATFORM=linux/amd64", "NPM_TOKEN=not-a-real-token"]
+          [runners.docker]
+            image = "ruby:3.3"
+            privileged = true
+            cpus = "6"
+            memory = "8g"
+            pull_policy = ["if-not-present"]
+
+        [[runners]]
+          name = "Demo shell"
+          url = "https://gitlab.example.com"
+          id = 2
+          limit = 1
+          token = "not-a-real-token"
+          executor = "shell"
+
+        """.utf8).write(to: file)
+        return file
     }()
+
+    var config: RunnerConfig { RunnerConfig.load(from: Self.configURL) ?? RunnerConfig() }
 
     /// Past runs, so there are estimates and a failure you haven't seen.
     static func history() -> JobHistory {
@@ -131,6 +159,9 @@ final class Demo {
         case .finishing:
             await wait(2)
             store.setOn(false)
+        case .quit:
+            await wait(2)
+            NSApp.terminate(nil)
         case .sleep:
             await wait(2)
             sleepPending = true
@@ -201,4 +232,6 @@ final class DemoService: ServiceControl, @unchecked Sendable {
     }
 
     func unload() async throws { lock.withLock { loaded = false } }
+
+    func keepFromStartingAtLogin() async {}
 }

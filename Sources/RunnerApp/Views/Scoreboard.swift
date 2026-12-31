@@ -108,8 +108,9 @@ struct Scoreboard: View {
     /// Battery, network, and on battery with jobs running: what a closed lid would do.
     private var hint: String? {
         var parts = [store.conditions.hint].compactMap(\.self)
-        if store.amphetamineUse != nil {
-            parts.append("Amphetamine keeps the Mac awake until the jobs finish, even with the lid closed")
+        if let use = store.amphetamineUse {
+            parts.append(use == .ownSession ? "Amphetamine keeps the Mac awake until the jobs finish, even with the lid closed"
+                                            : "Your Amphetamine session keeps the Mac awake, even with the lid closed")
         } else if store.conditions.batteryPercent != nil, !store.jobs.isEmpty {
             parts.append("Closing the lid will pause \(store.jobs.count == 1 ? "the job" : "the jobs")")
         }

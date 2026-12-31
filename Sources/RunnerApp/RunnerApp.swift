@@ -9,6 +9,14 @@ enum Main {
         if let flag = CommandLine.arguments.firstIndex(of: "--export-icon"),
            CommandLine.arguments.indices.contains(flag + 1) {
             exportIcon(to: URL(fileURLWithPath: CommandLine.arguments[flag + 1]))
+        } else if let flag = CommandLine.arguments.firstIndex(of: Watcher.flag),
+                  CommandLine.arguments.indices.contains(flag + 1), let app = pid_t(CommandLine.arguments[flag + 1]) {
+            // The helper: never becomes an app, so it has no window and no place in the Dock.
+            Task {
+                await Watcher.watch(app: app)
+                exit(0)
+            }
+            RunLoop.main.run()
         } else {
             RunnerApp.main()
         }
@@ -35,7 +43,7 @@ struct RunnerApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 640, height: 560)
 
-        Settings { SettingsView() }
+        Settings { SettingsWindow(model: delegate.settings) }
 
         MenuBarExtra(isInserted: $showInMenuBar) {
             MenuBarMenu(store: delegate.store)
@@ -48,6 +56,8 @@ struct RunnerApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = RunnerStore()
+    let settings = SettingsModel()
+    private lazy var quitter = Quitter(store: store)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store.start()
@@ -65,25 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? { DockStatus.menu(for: store) }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard confirmQuit() else { return .terminateCancel }
-        guard store.amphetamineUse != nil else { return .terminateNow }
-        Task {
-            await store.releaseAmphetamine()
-            NSApp.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
-    }
-
-    private func confirmQuit() -> Bool {
-        guard case .finishing = store.status else { return true }
-        let alert = NSAlert()
-        alert.messageText = "Quit before the runner is off?"
-        alert.informativeText = "Runner is waiting for jobs to finish. If you quit now, GitLab Runner will start again once they're done."
-        alert.addButton(withTitle: "Keep Waiting")
-        alert.addButton(withTitle: "Quit Anyway")
-        return alert.runModal() != .alertFirstButtonReturn
-    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { quitter.shouldTerminate() }
 }
 
 private struct MenuBarLabel: View {
@@ -99,7 +91,7 @@ private struct MenuBarLabel: View {
         case .off: "pause.circle"
         case .problem: "exclamationmark.triangle"
         case .running: "play.circle.fill"
-        case .finishing, .finishingThenOn, .stoppingNow, .waitingForDocker, .sleeping: "hourglass"
+        case .finishing, .finishingThenQuitting, .finishingThenOn, .stoppingNow, .waitingForDocker, .sleeping: "hourglass"
         default: "play.circle"
         }
     }

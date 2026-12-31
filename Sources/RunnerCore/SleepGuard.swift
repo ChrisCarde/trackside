@@ -48,7 +48,7 @@ public final class SleepGuard {
         return idleSeconds >= Double(sleepMinutes * 60)
     }
 
-    private func lidClosed() -> Bool {
+    public func lidClosed() -> Bool {
         let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         defer { IOObjectRelease(root) }
         return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?

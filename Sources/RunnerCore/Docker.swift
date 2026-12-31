@@ -39,6 +39,28 @@ public enum Docker {
         return usageByJob(containers, stats: output.stdout)
     }
 
+    /// What Docker may use of this Mac.
+    public struct Capacity: Equatable, Sendable {
+        public let cores: Double
+        public let memory: Double
+        public init(cores: Double, memory: Double) {
+            self.cores = cores
+            self.memory = memory
+        }
+    }
+
+    public static func capacity() async -> Capacity? {
+        guard let output = try? await Command.run("docker", ["info", "--format", "{{.NCPU}} {{.MemTotal}}"], timeout: 8),
+              output.succeeded else { return nil }
+        return parseCapacity(output.stdout)
+    }
+
+    static func parseCapacity(_ text: String) -> Capacity? {
+        let fields = text.split(whereSeparator: \.isWhitespace).compactMap { Double($0) }
+        // Zeros are what it says while Docker isn't running.
+        return fields.count == 2 && fields[0] > 0 && fields[1] > 0 ? Capacity(cores: fields[0], memory: fields[1]) : nil
+    }
+
     struct PSRow: Decodable { let ID: String; let Labels: String; let CreatedAt: String }
     struct StatsRow: Decodable { let ID: String; let CPUPerc: String; let MemUsage: String }
 
